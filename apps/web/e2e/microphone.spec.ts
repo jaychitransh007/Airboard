@@ -12,7 +12,12 @@ import { type AirboardTestWindow } from "./support/testHooks";
 
 // A fake microphone (it beeps), with permission given the way a person gives
 // it: Chrome's own switch for tests also lifts its rule about clicking first.
-test.use({ launchOptions: launchOptionsWith(["--use-fake-device-for-media-stream"]) });
+// Without that switch only the full browser can open a microphone, not the
+// headless shell that Playwright otherwise starts.
+test.use({
+  channel: process.env.AIRBOARD_E2E_CHANNEL ?? "chromium",
+  launchOptions: launchOptionsWith(["--use-fake-device-for-media-stream"]),
+});
 test.describe.configure({ mode: "parallel" });
 
 const ORIGIN = "http://127.0.0.1:3100";
