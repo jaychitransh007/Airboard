@@ -28,9 +28,18 @@ import { createDailyUsage } from "../dailyUsage";
 const DETERMINISTIC_SEMANTIC_PROVIDER = "airboard-deterministic";
 const EXISTING_BOARD_FAN_IN_MODEL = "existing-board-fan-in-v1";
 
-/** How long a spoken turn, once charged, is not charged again. */
-const CHARGED_TURN_WINDOW_MS = 5 * 60_000;
-const CHARGED_TURN_MAX_KEYS = 10_000;
+/** How long a turn whose charge bought nothing may try again on that charge. */
+const UNSPENT_CHARGE_WINDOW_MS = 5 * 60_000;
+const UNSPENT_CHARGE_MAX_KEYS = 10_000;
+
+/**
+ * How long an organization's active entitlement, once seen, is trusted
+ * without another lookup. Matches the sign-in cache, so a lapsed entitlement
+ * stops model spend within the same 30 s a revoked sign-in does. Only a
+ * positive answer is remembered: a just-bought plan works on the next call.
+ */
+const ENTITLEMENT_CACHE_TTL_MS = 30_000;
+const ENTITLEMENT_CACHE_MAX_KEYS = 10_000;
 
 /** Keys seen in the last `windowMs`, oldest dropped first past `maxKeys`. */
 export function createRecentKeys(windowMs: number, maxKeys: number, now: () => number = Date.now) {
@@ -51,6 +60,11 @@ export function createRecentKeys(windowMs: number, maxKeys: number, now: () => n
       seenAt.delete(key);
       seenAt.set(key, now());
       prune();
+    },
+    /** Whether the key was there; it no longer is. */
+    take(key: string): boolean {
+      prune();
+      return seenAt.delete(key);
     },
   };
 }
@@ -83,7 +97,8 @@ export function registerSemanticIntentRoutes(
     },
   );
 
-  const chargedTurns = createRecentKeys(CHARGED_TURN_WINDOW_MS, CHARGED_TURN_MAX_KEYS);
+  const unspentCharges = createRecentKeys(UNSPENT_CHARGE_WINDOW_MS, UNSPENT_CHARGE_MAX_KEYS);
+  const entitledOrganizations = createRecentKeys(ENTITLEMENT_CACHE_TTL_MS, ENTITLEMENT_CACHE_MAX_KEYS);
 
   server.get("/intent/config", async () => publicSemanticIntentConfig(config.semanticIntent));
 
@@ -97,25 +112,34 @@ export function registerSemanticIntentRoutes(
     if (!operator && !context && !config.localEntitlements) {
       return reply.code(401).send({ error: "AUTH_REQUIRED" });
     }
-    if (
-      !(await rateLimiter.allow(
-        clientKey(request, {
-          profileId: context?.profileId,
-          trustedProxyHops: config.trustedProxyHops,
-        }),
-      ))
-    ) {
-      return reply.code(429).send({ error: "RATE_LIMITED" });
-    }
     // Signing in is free (magic links auto-provision an account), so model
     // spend additionally requires the caller's organization to hold an
-    // active, trialing, or grace entitlement.
-    if (
-      context &&
-      auth &&
-      !config.localEntitlements &&
-      !(await auth.activeEntitlement(context.organizationId))
-    ) {
+    // active, trialing, or grace entitlement. A recently seen entitlement is
+    // trusted for ENTITLEMENT_CACHE_TTL_MS; otherwise the lookup runs
+    // alongside the rate limit (they are independent). A refusal still
+    // reports the rate limit first and does not wait for the entitlement.
+    const organizationId =
+      context && auth && !config.localEntitlements ? context.organizationId : null;
+    const entitlementLookup: Promise<boolean> =
+      organizationId === null || entitledOrganizations.has(organizationId)
+        ? Promise.resolve(true)
+        : auth!.activeEntitlement(organizationId).then((entitlement) => {
+            if (entitlement) entitledOrganizations.remember(organizationId);
+            return Boolean(entitlement);
+          });
+    // Observed here so a lookup left behind by a rate-limit refusal never
+    // surfaces as an unhandled rejection.
+    entitlementLookup.catch(() => undefined);
+    const allowed = await rateLimiter.allow(
+      clientKey(request, {
+        profileId: context?.profileId,
+        trustedProxyHops: config.trustedProxyHops,
+      }),
+    );
+    if (!allowed) {
+      return reply.code(429).send({ error: "RATE_LIMITED" });
+    }
+    if (!(await entitlementLookup)) {
       return reply.code(402).send({ error: "ACTIVE_ENTITLEMENT_REQUIRED" });
     }
 
@@ -206,15 +230,16 @@ export function registerSemanticIntentRoutes(
     // built-in command grammar.
     // The cool-down is temporary, so it has its own code: the app says
     // "back in a few seconds", not "not configured".
-    const breakerWaitMs = breaker.retryAfterMs();
-    if (breakerWaitMs !== null) {
-      reply.header("Retry-After", Math.max(1, Math.ceil(breakerWaitMs / 1_000)));
+    const coolingDown = (waitMs: number) => {
+      reply.header("Retry-After", Math.max(1, Math.ceil(waitMs / 1_000)));
       return reply.code(503).send({
         error: "SEMANTIC_INTENT_COOLING_DOWN",
         message: "Airo's planner is pausing after repeated failures and will be back shortly.",
-        retryAfterMs: breakerWaitMs,
+        retryAfterMs: waitMs,
       });
-    }
+    };
+    const breakerWaitMs = breaker.peekRetryAfterMs();
+    if (breakerWaitMs !== null) return coolingDown(breakerWaitMs);
 
     // Claim a provider slot before charging, so a request refused as busy
     // costs no one's allowance.
@@ -226,18 +251,16 @@ export function registerSemanticIntentRoutes(
     // A person's daily allowance and the service's daily total hold across
     // instances, so neither one account nor many can run up the model bill.
     // Built-in commands never reach here.
-    // The app retries a command at most once, and only when the planner
-    // certainly did not run it; even so, the same spoken turn is charged at
-    // most once in a short window.
+    // Every call to the model is charged, whatever turn it says it belongs to:
+    // the caller picks the turn's name, so a turn that was free once charged
+    // was free for ever. Only a charge the provider refused to serve (and so
+    // did not bill) carries over, to that turn's next call.
     const chargeKey = context ? `${context.profileId}:${parsed.value.voiceTurnId}` : null;
-    const alreadyCharged = chargeKey !== null && chargedTurns.has(chargeKey);
+    const prepaid = chargeKey !== null && unspentCharges.take(chargeKey);
     const allowance =
-      context && !alreadyCharged
+      context && !prepaid
         ? await usage.consume(context.profileId, "airo_commands", 1)
         : "allowed";
-    if (chargeKey !== null && !alreadyCharged && allowance === "allowed") {
-      chargedTurns.remember(chargeKey);
-    }
     if (allowance !== "allowed") {
       activeRequests = Math.max(0, activeRequests - 1);
       return reply.code(429).send(
@@ -251,6 +274,14 @@ export function registerSemanticIntentRoutes(
               message: "Airo has reached today's limit for everyone in the pilot. Built-in commands still work, and Airo is back at midnight UTC.",
             },
       );
+    }
+    // Asked for only now: after an outage one call is let through to try the
+    // provider, and a request refused above must not use it up.
+    const trialWaitMs = breaker.retryAfterMs();
+    if (trialWaitMs !== null) {
+      activeRequests = Math.max(0, activeRequests - 1);
+      if (chargeKey !== null) unspentCharges.remember(chargeKey);
+      return coolingDown(trialWaitMs);
     }
 
     const abortController = new AbortController();
@@ -273,8 +304,22 @@ export function registerSemanticIntentRoutes(
         semanticModel: model,
         semanticPlan: semanticPlanSummary(resolution.plan),
         semanticMetadata: resolution.metadata,
+        ...(resolution.diagnostics ? { semanticDiagnostics: resolution.diagnostics } : {}),
       };
       request.log.info(completedLog, "semantic intent completed");
+      if (resolution.lateUsage) {
+        // A streamed plan returns before the final event carries the token
+        // usage; log it (with the prompt-cache hit count) once it arrives.
+        const requestLog = request.log;
+        const voiceTurnId = parsed.value.voiceTurnId;
+        const responseId = resolution.metadata.responseId;
+        void resolution.lateUsage.then((usage) => {
+          requestLog.info(
+            { voiceTurnId, responseId, semanticModel: model, semanticUsage: usage },
+            "semantic intent usage",
+          );
+        });
+      }
       traceBuffer.append({
         voiceTurnId: parsed.value.voiceTurnId,
         stage: "semantic.server.completed",
@@ -294,6 +339,10 @@ export function registerSemanticIntentRoutes(
       else breaker.recordSuccess();
       const providerError =
         normalizedError instanceof SemanticIntentProviderError ? normalizedError : null;
+      // An error status means the provider answered without running the model.
+      if (chargeKey !== null && providerError?.upstreamStatus !== undefined) {
+        unspentCharges.remember(chargeKey);
+      }
       const failureLog = {
         err: normalizedError,
         voiceTurnId: parsed.value.voiceTurnId,

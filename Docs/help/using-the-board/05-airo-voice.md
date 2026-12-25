@@ -6,11 +6,11 @@ categoryLabel: Using the board
 order: 5
 status: shipped
 audiences: ["everyone"]
-lastVerified: 2026-11-11
-sources: ["apps/web/src/features/board/voiceCommandRouter.ts", "apps/web/src/features/board/palmVoiceGestureTracker.ts", "apps/web/src/features/board/holdToEditTracker.ts", "apps/web/src/features/board/realtimeSpeech.ts", "apps/web/src/features/board/semanticBoardObjects.ts", "packages/core/src/sceneDiagramCommands.ts"]
+lastVerified: 2026-12-25
+sources: ["apps/web/src/features/board/microphoneStatus.ts", "apps/web/src/features/board/microphoneMute.ts", "apps/web/src/features/board/voiceCommandRouter.ts", "apps/web/src/features/board/palmVoiceGestureTracker.ts", "apps/web/src/features/board/holdToEditTracker.ts", "apps/web/src/features/board/realtimeSpeech.ts", "apps/web/src/features/board/semanticBoardObjects.ts", "packages/core/src/sceneDiagramCommands.ts"]
 ---
 
-Airo turns finalized speech into the same command pipeline used by typed input.
+Speak to Airo the way you would type to it: both run the same commands.
 Airo starts listening as soon as a board opens; there is nothing to turn on.
 The first time, the browser asks once for the camera and microphone. To keep
 the microphone off on every board, turn off **Airboard audio input** in
@@ -21,10 +21,33 @@ stays clear. Choose **✦ Airo** there to show it: it lists what Airo heard and
 did, says when voice isn't available, and has a box for typing a command.
 Choose **›** to hide it again. Airboard remembers your choice.
 
+## Mute Airo, and see whether it can hear you
+
+The microphone button at the top of the board always says whether Airo can
+hear you, and a ring around it shows sound arriving.
+
+- **Listening:** click it to mute. You can also say “Airo, mute” or type
+  `mute`.
+- **Muted:** Airo hears nothing. Mute covers every board in this browser and
+  stays on after a reload, until you click the button again or type
+  `unmute`. A studio recording still includes your microphone.
+- **Click to talk:** your browser is waiting for a click before it starts the
+  microphone. Click anywhere on the board.
+- **Mic is off:** your computer has muted the microphone. Turn it on with its
+  key or switch, or in your computer's sound settings.
+- **Mic blocked**, **Allow mic**, **Not listening** or **Voice off:** click it
+  to try again, or to see why. Typed commands keep working.
+
+Muting yourself in Google Meet doesn't mute Airo, and muting Airo doesn't
+mute you in Meet.
+
+## Voice through a long meeting
+
 Voice stays on for the whole meeting. If the connection drops, for example on
-a network blip, Airo reconnects on its own and says when it is listening
-again. If nobody has spoken for about 20 minutes, voice pauses so a forgotten
-tab doesn't keep streaming; hold an open palm, or click the board, to wake it.
+a network blip, the board says so, and Airo reconnects on its own and says
+when it is listening again. If nobody has spoken for about 20 minutes, voice
+pauses so a forgotten tab doesn't keep streaming; hold an open palm, or click
+the board, to wake it.
 
 If you have Airboard open in more than one tab, only the tab you are using
 listens. Going back to another tab moves Airo's voice there.
@@ -45,13 +68,16 @@ that isn't a board command, such as ordinary talk with the room, ends that
 window and is ignored.
 
 You can pause to think in the middle of a command: “Airo, add a database…
-called Orders” is one command.
+called Orders” is one command. Short edits to a shape you point at or have
+selected, such as “make it red” or “delete this”, apply as soon as you stop
+speaking.
 
 Holding your palm flat to aim at a shape or a tool in the dock doesn't turn
 the microphone on; only an open palm held still in empty space does.
 
-Ordinary meeting conversation never changes the board, and it isn't shown
-on screen: the Airo panel only shows what you said to Airo.
+Ordinary meeting conversation doesn't change the board, and it isn't shown on
+screen: the Airo panel only shows what you said to Airo. Pause after a
+command, because words that run straight on from it are heard as part of it.
 
 Without a camera, use the wake word or type the command.
 
@@ -110,12 +136,15 @@ applies one, a falling note when it can't, and three notes for a question.
 Turn the sounds off in the board's settings under **Appearance**. If you
 present the tab in Meet with tab audio shared, the audience may hear them.
 
+If you leave out Airo's name, or it is misheard, the board may remind you to
+start with `Airo`. The reminder never shows the words it heard.
+
 Voice commands never go into the typing box. If Airo misses one, say it
 again, in other words if you can.
 
 ## Privacy
 
-Airboard processes microphone audio live while transcription is active and
-does not store raw microphone audio. Deepgram receives live audio when the
-configured realtime transcription path is used. Sanitized, content-free voice
+While Airo is listening, the sound from your microphone goes to Deepgram, a
+speech service in the US, to become text. Airboard doesn't record it. While
+Airo is muted, no sound is sent. Sanitized, content-free voice
 diagnostic events can persist for up to 14 days.

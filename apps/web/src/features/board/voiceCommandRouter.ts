@@ -1,6 +1,7 @@
 // The .ts extension keeps this module directly runnable under Node's type
 // stripping (unit tests, eval scripts) while the bundler resolves it the same.
 import {
+  ADDS_A_SHAPE,
   classifyBrowserWakeTranscript,
   createBrowserWakeCommandRouter,
   isCommandShapedUtterance,
@@ -107,6 +108,12 @@ export type VoiceCommandRouterConfig = {
    * though no final transcript arrived for the previous one.
    */
   utteranceSilenceResetMs?: number;
+  /**
+   * Live drawing is on: a sentence that began inside an answer or follow-up
+   * window, or soon enough after a bare "Airo", counts even when that lapses
+   * before the sentence ends, because it is already on screen by then.
+   */
+  liveDrawing?: () => boolean;
 };
 
 type GateState = {
@@ -121,6 +128,8 @@ const FILLER_ONLY_PATTERN =
 
 /** Longest answer (in words) accepted without a command or reference shape. */
 export const VOICE_ANSWER_MAX_WORDS = 12;
+/** Up to this many words, an answer may be a name with everyday words in it ("Customer orders"). */
+const VOICE_ANSWER_NAME_WORDS = 4;
 
 // Things a meeting does that the board does not: tickets, invites, branches,
 // files, slides, orders, minutes, schedules, people. A follow-up mentioning one
@@ -144,6 +153,10 @@ const MEETING_TALK_PATTERN = new RegExp(
 const BOARD_OBJECT_PATTERN =
   /\b(?:box(?:es)?|nodes?|shapes?|circles?|rectangles?|squares?|diamonds?|decisions?|databases?|db|datastores?|stores?|services?|servers?|apis?|gateways?|endpoints?|users?|actors?|clients?|browsers?|apps?|frontend|backend|queues?|caches?|note|sticky|stickies|text|labels?|titles?|arrows?|connectors?|connections?|lines?|edges?|links?|groups?|frames?|containers?|steps?|process(?:es)?|components?|workers?|functions?|lambdas?|storage|buckets?|tables?|topics?|streams?|balancers?|cdn|auth|login|diagram|board|flow|chart|canvas|layers?|ellipses?|ovals?|microservices?|terminators?|selected|selection|here|there|a\s+p\s+i|it|this|that|these|those|them|everything|all|both|one|ones|other|red|blue|green|yellow|orange|purple|pink|teal|gr[ae]y|black|white|brown|bigger|smaller|larger|wider|narrower|taller|shorter|bold|dashed|dotted|left|right|top|bottom|middle|center|centre)\b/iu;
 
+/** Words for something drawn, not just "it" or "all". */
+const NAMES_A_SHAPE =
+  /\b(?:box(?:es)?|nodes?|shapes?|circles?|rectangles?|squares?|diamonds?|ellipses?|databases?|servers?|apis?|gateways?|users?|clients?|queues?|caches?|sticky|stickies|arrows?|connectors?|services?|browser|frontend|backend|decisions?|conditions?)\b/iu;
+
 // Flowchart shape types that share a word with meeting talk ("add a document
 // here", "add an input here", "five sticky notes") read as shapes when spoken
 // as a placed or named shape.
@@ -158,6 +171,10 @@ const INHERENT_BOARD_VERB_PATTERN =
 // meeting words ("rename it to Orders", "add a box called Friday").
 const LABEL_PAYLOAD_PATTERN =
   /(\b(?:rename|relabel|call|name|label|retitle)\b.*?\b(?:to|as)\b|\b(?:called|named|labell?ed|titled)\b).*$/iu;
+
+/** "Call Priya and tell her", "connect with Bob about it": board verbs, but about people. */
+const ABOUT_PEOPLE_PATTERN =
+  /^(?:(?:and|then|also|now)[\s,]+)*(?:(?:call|name)\s+(?!(?:it|its|this|that|these|those|them|the|both|all|each|every|everything|an?|another|new|one|two|three|selected|box|node|shape)\b)|(?:connect|link)\s+(?:up\s+)?with\s+(?!(?:the|an?|it|this|that|them|both|these|those|arrows?|lines?|dotted|dashed)\b)|(?:call|name)\s+(?:it|this|that|them|both(?:\s+of\s+\w+)?|the\s+\S+)(?:\s+(?:back|off|about|and|again|later|now|what|whatever)\b.*)?$)/iu;
 
 const CORRECTION_FOLLOW_UP_PATTERN =
   /^(?:(?:no|sorry|actually|oops|wait)[\s,.]+)*(?:scratch\s+that|undo\s+that|not\s+that\s+one|(?:i\s+)?meant\s+(?:the|a|an|it|this|that)\b.*|i\s+said\s+(?:the|a|an)\b.*)$/iu;
@@ -204,6 +221,9 @@ export function isBoardFollowUpUtterance(utterance: string): boolean {
   if (!core || !isCommandShapedUtterance(core) || wordCount(core) > 16) {
     return false;
   }
+  if (ABOUT_PEOPLE_PATTERN.test(core)) {
+    return false;
+  }
   const scanned = core.replace(LABEL_PAYLOAD_PATTERN, "$1").replace(SHAPE_PHRASE_PATTERN, "shape");
   if (MEETING_TALK_PATTERN.test(scanned)) {
     return false;
@@ -220,23 +240,118 @@ export function isBoardFollowUpUtterance(utterance: string): boolean {
   return /\s\p{Lu}[\p{L}\p{N}-]*/u.test(scanned.replace(/\bI\b/gu, ""));
 }
 
+/** "Airo, add a cache" is often heard as "It will add a cache", or "Euro, add a cache". */
+const NAME_HEARD_AS_WORDS =
+  /^(?:(?:(?:hey|okay|ok)[\s,.]+)?it(?:\s+will|['\u2019]ll)\s+(?:now\s+)?|(?:hey|okay|ok)[\s,.]+i(?:\s+will|['\u2019]ll)\s+(?:now\s+)?|error[\s,]+)/iu;
+const NAME_HEARD_AS_NAME = /^(?:(?:hey|okay|ok)[\s,.]+)?(?:euro|hero|aero|eero)[\s,.]+/iu;
+const ADDS_A_SHAPE_PATTERN = new RegExp(`^${ADDS_A_SHAPE}`, "iu");
+/** "Delete the cache", "connect the user to the database": all of the sentence, about shapes. */
+const EDITS_A_SHAPE_PATTERN = new RegExp(
+  String.raw`^(?:(?:delete|remove|erase|duplicate)\s+(?:the|this|that)\s+(?:\S+\s+)?${NAMES_A_SHAPE.source}|(?:connect|link)\s+(?:\S+\s+){1,4}(?:to|and|with)\s+(?:\S+\s+){0,3}\S+|(?:make|turn|colou?r|paint)\s+(?:the|this|that)\s+(?:\S+\s+)?${NAMES_A_SHAPE.source}\s+(?:red|blue|green|yellow|orange|purple|pink|teal|gr[ae]y|black|white|brown))[\s.!?]*$`,
+  "iu",
+);
+
 /**
- * True when a sentence heard while Airo's answer window is open may be taken
- * as the answer: short (at most VOICE_ANSWER_MAX_WORDS words) or command /
- * reference-shaped, and not an obvious aside to the room ("hold on", "sorry
- * Bob, go ahead", "let me think about that").
+ * True for a sentence that reads as a board command for Airo without its
+ * name, because it was left out or heard as something else. Never enough to
+ * act on; only to remind people how Airo is addressed.
  */
-export function isAnswerShapedUtterance(utterance: string): boolean {
-  const text = normalizeBrowserWakeCommand(utterance).replace(/[\s.!?]+$/u, "").trim();
-  if (!text || CONVERSATIONAL_ANSWER_PATTERN.test(text)) {
-    return false;
-  }
+export function soundsMeantForAiro(transcript: string): boolean {
+  const said = transcript.trim();
+  const named = said.replace(NAME_HEARD_AS_NAME, "");
+  // Nobody starts a sentence with "Euro, make it red".
+  if (named !== said) return wordCount(named) <= 12 && isBoardFollowUpUtterance(named);
+  const command = stripPoliteCommandLeadIn(said.replace(NAME_HEARD_AS_WORDS, ""));
   return (
-    wordCount(text) <= VOICE_ANSWER_MAX_WORDS ||
-    isCommandShapedUtterance(stripPoliteCommandLeadIn(text)) ||
-    isReferenceAnswerUtterance(text)
+    wordCount(command) <= 12 &&
+    (ADDS_A_SHAPE_PATTERN.test(command) || (NAMES_A_SHAPE.test(command) && EDITS_A_SHAPE_PATTERN.test(command))) &&
+    isBoardFollowUpUtterance(command)
   );
 }
+
+/** Said before the answer itself: "yes", "perfect,", "I mean". */
+const ANSWER_LEAD_IN =
+  /^(?:(?:uh|um|oh|so|well|okay|ok|yes|yeah|no(?!\s+(?:problem|worries|idea|way)\b)|sure(?!\s+thing)|right|actually|sorry)[\s,.!]+|(?:great|good|nice|cool|perfect|agreed|thanks|thank\s+you|sure\s+thing)\s*[,.!]\s*|(?:i\s+(?:mean|meant|want|think)|(?:let'?s\s+)?go\s+with|let'?s\s+(?:do|use))\s+)+/iu;
+const WHERE = String.raw`(?:next\s+to|below|above|under|beside|between|from|(?:to|on)\s+the\s+(?:left|right)(?:\s+of)?)`;
+const WILL_DO = String.raw`(?:is|are|would\s+be|looks?|sounds?|will)\s+(?:fine|good|right|great|better|best|perfect|okay|ok|do)\b`;
+/** "The one we just added", "the email service please", "next to the customer database": whatever words it holds. */
+const PICKS_FROM_THE_BOARD = new RegExp(
+  [
+    String.raw`^(?:(?:it|that)(?:'s|\s+is|\s+would\s+be)\s+)?(?:${WHERE}\s+)?(?:the|that|this)\s+(?:\S+\s+){0,3}ones?(?=$|,|\s+(?:please|on|at|in|to|next|below|above|under|and|called|named|i|you|we|that|my|${WILL_DO})\b)`,
+    String.raw`^(?:${WHERE}\s+)?(?:the|that|this|an?)\s+(?:\S+\s+){0,3}${NAMES_A_SHAPE.source}(?=$|,|\s+(?:please\b|${WHERE}|(?:on|at|in)\s+the\s+(?:left|right|top|bottom|middle|cent(?:er|re)|corner)\b|to\s+the\b|and\s+(?:the|an?)\b|called\b|named\b|${WILL_DO}))`,
+    String.raw`^to\s+the\s+(?:left|right)\s+of\b`,
+    String.raw`^(?:either|any|both|all|neither|whichever)\b(?:\s+\S+){0,4}$`,
+  ].join("|"),
+  "iu",
+);
+/** "It should be Orders", "the label is Payments". */
+const NAMES_THE_THING =
+  /^(?:(?:it|this|that)'s|(?:it|this|that|(?:(?:the|its)\s+)?(?:name|label|title|text|colou?r))\s+(?:is|(?:should|would|will|can|could)\s+be))\s+\S/iu;
+/** "That makes sense", "Bob got fired", "can everyone see this": said to the room. */
+const TALK_NOT_AN_ANSWER =
+  /^(?:(?:thanks|thank\s+you|great|good|nice|perfect|cool|sure|agreed|exactly|no\s+(?:problem|worries))\b|(?:can|could|does|do|did|is|are|was|will|should|what|who|why|when|where|how)\s+\S+\s|(?:\S+\s+){1,2}(?:is|are|was|were|has|have|had|got|wants?|makes?|sounds?|looks?|will|would|can|could|should|may|might|did|does|said|says|agree)\b|(?:the|that|this|an?|our|my)\s+(?:\S+\s+){1,6}(?:is|are|was|were|had|cost)\b|sounds?\s|makes\s+sense|(?:hi|hello|hey|bye|bless\s+you|fair\s+enough|not\s+sure|interesting)\b|(?:just\s+)?(?:one|a)\s+(?:moment|sec(?:ond)?|minute)\b|wait\b|say\s+(?:that\s+)?again|(?:he|she|we|you're|i'm|someone's|there's|where's|who's)\b|i\s+(?:agree|need|heard|have|had|was|am|know)\b|don't\s+tell)/iu;
+
+/**
+ * True when a sentence heard while Airo's answer window is open may be taken
+ * as the answer: a command, a name for the thing asked about, something picked
+ * on the board, or short (at most VOICE_ANSWER_MAX_WORDS words), and not talk
+ * to the room ("hold on", "sorry Bob, go ahead", "let me think about that",
+ * "we may lose that contract"). Refused talk leaves the question open.
+ */
+export function isAnswerShapedUtterance(utterance: string): boolean {
+  const said = asSaid(utterance).replace(/[\s.!?]+$/u, "").trim();
+  if (!said || CONVERSATIONAL_ANSWER_PATTERN.test(said)) {
+    return false;
+  }
+  const text = said.replace(ANSWER_LEAD_IN, "") || said;
+  // "Could you use the first one?"
+  const asked = stripPoliteCommandLeadIn(text).replace(/^(?:use|do|pick|take|choose)\s+(?=\S+\s)/iu, "");
+  if (isReferenceAnswerUtterance(asked) || (isCommandShapedUtterance(asked) && !ABOUT_PEOPLE_PATTERN.test(asked))) {
+    return true;
+  }
+  const words = wordCount(said);
+  if (words > VOICE_ANSWER_MAX_WORDS) return false;
+  if (PICKS_FROM_THE_BOARD.test(asked)) return true;
+  const meetingTalk = MEETING_TALK_PATTERN.test(said);
+  // "The API should connect to the database."
+  const namesTwoShapes = NAMES_A_SHAPE.test(text.replace(NAMES_A_SHAPE, ""));
+  if (!meetingTalk && (namesTwoShapes || NAMES_THE_THING.test(text))) return true;
+  return !TALK_NOT_AN_ANSWER.test(text) && (words <= VOICE_ANSWER_NAME_WORDS || !meetingTalk);
+}
+
+/** "…okay so moving on", with no full stop heard before it. */
+const MOVES_ON =
+  /(?<!\b(?:the|to|on))[\s,]+(?:(?:okay|ok|alright|right|anyway)[\s,]+(?:so[\s,]+)?(?:moving\s+on|we|i|let'?s|you|he|she|they)|so[\s,]+(?:anyway|moving\s+on))\b.*$/iu;
+/** Words that are only ever about the drawing, unlike "client" or "decision". */
+const DRAWING_WORDS =
+  /\b(?:box(?:es)?|nodes?|shapes?|circles?|rectangles?|squares?|diamonds?|ellipses?|databases?|apis?|gateways?|queues?|caches?|sticky|stickies|arrows?|connectors?|frontend|backend)\b/iu;
+
+/**
+ * The part of a heard command that may be shown on the presented tab: its
+ * first sentence, and later ones only while they are plainly about the
+ * drawing too. "Add a user. Okay, so about Priya's salary" shows "Add a user".
+ * While it is still being said, a later sentence waits for its end.
+ */
+export function wordsToShow(command: string, { finished = true } = {}): string {
+  const sentences = command.replace(/[\u2018\u2019]/gu, "'").trim().split(/(?<=[.!?])\s+/u);
+  // "Okay. Login goes to the dashboard."
+  while (sentences.length > 1 && FILLER_ONLY_PATTERN.test(sentences[0] ?? "")) sentences.shift();
+  const [first = "", ...rest] = sentences;
+  const aboutTheDrawing = (sentence: string, index: number) =>
+    (finished || index < rest.length - 1 || /[.!?]$/u.test(sentence)) &&
+    (isBoardFollowUpUtterance(sentence) ||
+      isCommandContinuationUtterance(sentence) ||
+      (DRAWING_WORDS.test(sentence) && !MEETING_TALK_PATTERN.test(sentence)));
+  const end = rest.findIndex((sentence, index) => !aboutTheDrawing(sentence, index));
+  return [first, ...(end < 0 ? rest : rest.slice(0, end))]
+    .join(" ")
+    .replace(MOVES_ON, "")
+    .replace(/[\s.,;]+$/u, "");
+}
+
+/** What people say before the next "Airo" in the same breath. */
+const NEXT_COMMAND_LEAD_IN =
+  /(?:[\s,]+(?:hey|hi|and(?:\s+(?:then|now|also))?)|[.!?,;:]\s*(?:(?:hey|hi|and|then|now|so|also|okay|ok|please|um|uh|next)\b[\s,]*)+)$/iu;
 
 export class VoiceCommandRouter {
   private readonly now: () => number;
@@ -247,6 +362,7 @@ export class VoiceCommandRouter {
   private readonly answerWindowMs: number;
   private readonly gateSpeechLeadMs: number;
   private readonly utteranceSilenceResetMs: number;
+  private readonly liveDrawing: () => boolean;
   private readonly wakeRouter: BrowserWakeCommandRouter;
 
   private gate: GateState | null = null;
@@ -254,6 +370,8 @@ export class VoiceCommandRouter {
   private collectingWake: VoiceRouteDecision[] | null = null;
   private speechStartedAt: number | null = null;
   private lastSpeechAt: number | null = null;
+  /** When the sentence being spoken began, and the windows open then. */
+  private utteranceStart: ({ at: number } & VoiceWindowSnapshot) | null = null;
   private followUpUntil: number | null = null;
   private answerUntil: number | null = null;
 
@@ -266,6 +384,7 @@ export class VoiceCommandRouter {
     this.answerWindowMs = config.answerWindowMs ?? VOICE_ANSWER_WINDOW_MS;
     this.gateSpeechLeadMs = config.gateSpeechLeadMs ?? VOICE_GATE_SPEECH_LEAD_MS;
     this.utteranceSilenceResetMs = config.utteranceSilenceResetMs ?? 2_000;
+    this.liveDrawing = config.liveDrawing ?? (() => false);
     this.wakeRouter = createBrowserWakeCommandRouter(
       {
         onCommand: ({ command, transcript, wakePhrase }) => {
@@ -301,6 +420,7 @@ export class VoiceCommandRouter {
     ) {
       this.speechStartedAt = at;
       this.utteranceGate = null;
+      this.utteranceStart = { at, ...this.windows };
     }
     this.lastSpeechAt = this.lastSpeechAt === null ? at : Math.max(this.lastSpeechAt, at);
     this.captureGateForUtterance();
@@ -316,6 +436,7 @@ export class VoiceCommandRouter {
     this.speechStartedAt = at;
     this.lastSpeechAt = at;
     this.utteranceGate = null;
+    this.utteranceStart = { at, ...this.windows };
     this.captureGateForUtterance();
   }
 
@@ -367,15 +488,11 @@ export class VoiceCommandRouter {
 
   /** Drops a grace-lapsed gate. Returns true when the gate was removed. */
   expire(): boolean {
-    if (!this.gate || this.gate.closedAt === null) {
+    if (!this.gate || !this.graceLapsed(this.gate)) {
       return false;
     }
-    const grace = this.gate.mode === "scoped" ? this.scopedGraceMs : this.pttGraceMs;
-    if (this.now() - this.gate.closedAt > grace) {
-      this.gate = null;
-      return true;
-    }
-    return false;
+    this.gate = null;
+    return true;
   }
 
   /**
@@ -418,6 +535,12 @@ export class VoiceCommandRouter {
     decisions: VoiceRouteDecision[];
     wakeDetected: boolean;
   } {
+    const routed = this.route(transcript);
+    this.utteranceStart = null;
+    return routed;
+  }
+
+  private route(transcript: string): { decisions: VoiceRouteDecision[]; wakeDetected: boolean } {
     const gated = this.routeGated(transcript);
     if (gated) {
       // The gate consumed this turn; a bare "Airo" said earlier must not
@@ -428,17 +551,35 @@ export class VoiceCommandRouter {
     const decisions: VoiceRouteDecision[] = [];
     this.collectingWake = decisions;
     try {
-      this.wakeRouter.consumeFinalTranscript(transcript);
+      this.wakeRouter.consumeFinalTranscript(transcript, this.beganAt()?.at);
     } finally {
       this.collectingWake = null;
     }
     const wakeDetected = classifyBrowserWakeTranscript(transcript).wakeDetected;
     if (decisions.length > 0) {
       this.noteRouted();
-      return { decisions, wakeDetected };
+      return { decisions: this.withoutLeadIns(decisions), wakeDetected };
     }
     const windowed = wakeDetected ? null : this.routeWindowed(transcript);
     return { decisions: windowed ? [windowed] : [], wakeDetected };
+  }
+
+  /**
+   * What handleFinalTranscript would decide if the sentence ended here. It
+   * changes nothing, so live drawing can ask on every word update.
+   */
+  peek(transcript: string): VoiceRouteDecision[] {
+    const gate = this.gateForUtterance();
+    if (gate) return [this.gatedDecision(gate, transcript)];
+    // "Error, create a service…" is only Airo's name if nothing else follows.
+    if (/^\s*(?:(?:hey|okay|ok)[\s,]+)?error\b/iu.test(transcript)) return [];
+    const commands = this.wakeRouter.peek(transcript, this.beganAt()?.at);
+    if (commands.length > 0) {
+      return this.withoutLeadIns(commands.map((event) => ({ channel: "wake", ...event })));
+    }
+    if (classifyBrowserWakeTranscript(transcript).wakeDetected) return [];
+    const windowed = this.windowedDecision(transcript);
+    return windowed ? [windowed] : [];
   }
 
   /** Session teardown: forget wake carryover, gates, and windows. */
@@ -448,6 +589,7 @@ export class VoiceCommandRouter {
     this.utteranceGate = null;
     this.speechStartedAt = null;
     this.lastSpeechAt = null;
+    this.utteranceStart = null;
     this.followUpUntil = null;
     this.answerUntil = null;
   }
@@ -470,29 +612,45 @@ export class VoiceCommandRouter {
     );
   }
 
+  private graceLapsed(gate: GateState): boolean {
+    if (gate.closedAt === null) return false;
+    const grace = gate.mode === "scoped" ? this.scopedGraceMs : this.pttGraceMs;
+    return this.now() - gate.closedAt > grace;
+  }
+
+  /** The gate the current utterance belongs to, if any. */
+  private gateForUtterance(): GateState | null {
+    const captured = this.utteranceGate;
+    if (captured && this.now() - captured.capturedAt <= this.utteranceClaimMs) {
+      return captured.gate;
+    }
+    const gate = this.gate;
+    return gate && !this.graceLapsed(gate) && this.speechBelongsTo(gate) ? gate : null;
+  }
+
+  private gatedDecision(gate: GateState, transcript: string): VoiceRouteDecision {
+    const scoped = gate.mode === "scoped";
+    // A gated utterance may still carry a habitual "Airo" prefix — use the
+    // wake classifier to strip it rather than parsing the wake word as text.
+    const command = classifyBrowserWakeTranscript(transcript).commands[0]?.command ?? transcript;
+    return {
+      channel: scoped ? "gated-scoped" : "gated-ptt",
+      command: scoped ? normalizeScopedVoiceUtterance(command) : command,
+      transcript,
+      wakePhrase: scoped ? "hold-to-edit" : "push-to-talk",
+      ...(gate.strokeId !== undefined ? { strokeId: gate.strokeId } : {}),
+    };
+  }
+
   private routeGated(transcript: string): VoiceRouteDecision | null {
     this.expire();
-    const now = this.now();
-    const captured =
-      this.utteranceGate && now - this.utteranceGate.capturedAt <= this.utteranceClaimMs
-        ? this.utteranceGate.gate
-        : null;
-    const liveGate = this.gate && this.speechBelongsTo(this.gate) ? this.gate : null;
+    const gate = this.gateForUtterance();
     // A final transcript ends the utterance either way.
     this.utteranceGate = null;
     this.speechStartedAt = null;
     this.lastSpeechAt = null;
-    const gate = captured ?? liveGate;
     if (!gate) {
       return null;
-    }
-
-    // A gated utterance may still carry a habitual "Airo" prefix — use the
-    // wake classifier to strip it rather than parsing the wake word as text.
-    const classification = classifyBrowserWakeTranscript(transcript);
-    let command = classification.commands[0]?.command ?? transcript;
-    if (gate.mode === "scoped") {
-      command = normalizeScopedVoiceUtterance(command);
     }
     if (this.gate && this.gate.closedAt !== null) {
       // A grace-window gate routes exactly one utterance. An open gate keeps
@@ -500,47 +658,71 @@ export class VoiceCommandRouter {
       this.gate = null;
     }
     this.noteRouted();
-    const decision: VoiceRouteDecision = {
-      channel: gate.mode === "scoped" ? "gated-scoped" : "gated-ptt",
-      command,
-      transcript,
-      wakePhrase: gate.mode === "scoped" ? "hold-to-edit" : "push-to-talk",
+    return this.gatedDecision(gate, transcript);
+  }
+
+  /**
+   * "Add a database called Orders. Hey Airo, add a cache": the "Hey" belongs
+   * to the next command, not to the name. Only with live drawing, which has
+   * drawn the name without it.
+   */
+  private withoutLeadIns(decisions: VoiceRouteDecision[]): VoiceRouteDecision[] {
+    if (!this.liveDrawing()) return decisions;
+    return decisions.map((decision, index) => {
+      const command = decision.command.replace(NEXT_COMMAND_LEAD_IN, "");
+      return index < decisions.length - 1 && command ? { ...decision, command } : decision;
+    });
+  }
+
+  /** With live drawing, a sentence counts from when it began; see `liveDrawing`. */
+  private beganAt() {
+    return this.liveDrawing() ? this.utteranceStart : null;
+  }
+
+  /** The windows the current sentence may use. */
+  private windowsForUtterance(): VoiceWindowSnapshot {
+    const { answerOpen, followUpOpen } = this.windows;
+    const began = this.beganAt();
+    // A window that something closed since then stays closed.
+    return {
+      answerOpen: answerOpen || (began?.answerOpen === true && this.answerUntil !== null),
+      followUpOpen: followUpOpen || (began?.followUpOpen === true && this.followUpUntil !== null),
     };
-    if (gate.strokeId !== undefined) {
-      decision.strokeId = gate.strokeId;
+  }
+
+  /** What the answer or follow-up window makes of a transcript with no wake word. */
+  private windowedDecision(transcript: string): VoiceRouteDecision | null {
+    const command = normalizeBrowserWakeCommand(transcript);
+    // "um", "okay" is neither an answer nor a command.
+    if (!command || FILLER_ONLY_PATTERN.test(command)) return null;
+    const { answerOpen, followUpOpen } = this.windowsForUtterance();
+    if (answerOpen) {
+      return isAnswerShapedUtterance(command)
+        ? { channel: "answer", command, transcript, wakePhrase: "answer" }
+        : null;
     }
-    return decision;
+    return followUpOpen && isBoardFollowUpUtterance(command)
+      ? { channel: "follow-up", command, transcript, wakePhrase: "follow-up" }
+      : null;
   }
 
   /** Answer and follow-up windows for a transcript with no wake word. */
   private routeWindowed(transcript: string): VoiceRouteDecision | null {
-    const now = this.now();
     const text = normalizeBrowserWakeCommand(transcript);
     if (!text || FILLER_ONLY_PATTERN.test(text)) {
-      // "um", "okay" — neither answers nor closes a window.
+      // Neither answers nor closes a window.
       return null;
     }
-    if (this.answerUntil !== null && now <= this.answerUntil) {
-      if (isAnswerShapedUtterance(text)) {
-        this.answerUntil = null;
-        this.noteRouted();
-        return { channel: "answer", command: text, transcript, wakePhrase: "answer" };
-      }
-      // An aside to the room: leave the question open until it expires.
-      return null;
-    }
-    this.answerUntil = null;
-    if (this.followUpUntil !== null && now <= this.followUpUntil) {
-      if (isBoardFollowUpUtterance(text)) {
-        this.noteRouted();
-        return { channel: "follow-up", command: text, transcript, wakePhrase: "follow-up" };
-      }
-      // The next sentence was room talk: the follow-up moment has passed.
+    const decision = this.windowedDecision(transcript);
+    if (decision) {
+      this.noteRouted();
+    } else if (!this.windowsForUtterance().answerOpen) {
+      // The next sentence was room talk: the follow-up moment has passed. (An
+      // aside while a question is open leaves it open until it expires.)
+      this.answerUntil = null;
       this.followUpUntil = null;
-      return null;
     }
-    this.followUpUntil = null;
-    return null;
+    return decision;
   }
 
   private noteRouted(): void {
@@ -580,14 +762,78 @@ export const VOICE_COALESCE_ACTIVITY_HOLD_MS = 1_800;
  * can delay a command by at most this long.
  */
 export const VOICE_COALESCE_MAX_HOLD_MS = 4_000;
+/**
+ * With live drawing, how long a held command waits for a continuation that is
+ * still being spoken: those words are on screen as part of it, so running it
+ * without them would take them away again. Room talk keeps the cap above.
+ */
+export const VOICE_COALESCE_CONTINUATION_MAX_HOLD_MS = 12_000;
 /** Longer hold while a palm / hold-to-edit gate is still open. */
 export const VOICE_COALESCE_GATE_HOLD_MS = 2_000;
 /** Trailing grace after the gate closes before a held command flushes. */
 export const VOICE_COALESCE_TRAILING_GRACE_MS = 300;
+/**
+ * Hold for a gated final that arrives after the palm dropped. The provider
+ * finalizes a turn up to ~1.2 s after speech stops, so the palm may have
+ * dropped in a thinking pause and the speaker may resume ("… called Orders")
+ * a moment after this final arrives. The continuation's first interim lands
+ * ~250-500 ms after speech resumes; this covers that while still running the
+ * command 400 ms sooner than the ordinary hold.
+ */
+export const VOICE_COALESCE_LATE_GATED_FINAL_MS = 800;
+
+/** Why a held command was emitted (for latency tracing). */
+export type VoiceCoalescerFlushReason =
+  /** The ordinary hold (or an activity-stretched hold) ran out. */
+  | "timer"
+  /** The palm / hold-to-edit gate closed, or a gated final arrived after it closed. */
+  | "gate-drop"
+  /** A new routed command that does not continue the held one. */
+  | "new-command"
+  /** Undo / cancel, or a complete local edit (see `flushImmediately`). */
+  | "immediate"
+  /** An interim result carried the wake word: the next command has started. */
+  | "wake-interim"
+  /** Room talk finalized during the hold and the shorter hold ran out. */
+  | "room-talk"
+  /** The caller flushed it directly. */
+  | "explicit";
+
+export type VoiceCoalescerFlushInfo = {
+  /** From when the command was first held to its flush. */
+  heldMs: number;
+  merged: boolean;
+  mergeCount: number;
+  flushReason: VoiceCoalescerFlushReason;
+  /** Time since the latest speech activity, or null when none was reported while held. */
+  lastInterimAgoMs: number | null;
+};
 
 export type VoiceCommandCoalescerConfig = {
   /** Receives each command once it is complete (possibly merged). */
-  onFlush: (decision: VoiceRouteDecision) => void;
+  onFlush: (decision: VoiceRouteDecision, info: VoiceCoalescerFlushInfo) => void;
+  /**
+   * Called whenever a command starts (or restarts) being held: a new held
+   * command, a merge that changed it, or a gate change that re-armed its
+   * hold. Never called for a command that flushes immediately. The decision
+   * is what would flush if nothing else arrived.
+   */
+  onHold?: (decision: VoiceRouteDecision) => void;
+  /**
+   * True for a command that is complete on its own and should run at once
+   * instead of waiting for a continuation (a style, delete or view change).
+   * Only consulted while no gate is open and when the command does not end
+   * open ("rename it to").
+   */
+  flushImmediately?: (decision: VoiceRouteDecision) => boolean;
+  /**
+   * Last word on whether speech belongs to the held command, for a caller
+   * that can see the board. `verdict` is what the words alone suggest
+   * (continuationVerdict), which decides when this is left out.
+   */
+  continuesHeldCommand?: (held: string, text: string, verdict: ContinuationVerdict) => boolean;
+  /** Live drawing is on; see VOICE_COALESCE_CONTINUATION_MAX_HOLD_MS. */
+  liveDrawing?: () => boolean;
   /** See VOICE_COALESCE_HOLD_MS. */
   holdMs?: number;
   /** See VOICE_COALESCE_ACTIVITY_HOLD_MS. */
@@ -596,6 +842,8 @@ export type VoiceCommandCoalescerConfig = {
   maxHoldMs?: number;
   gateHoldMs?: number;
   trailingGraceMs?: number;
+  /** See VOICE_COALESCE_LATE_GATED_FINAL_MS. */
+  lateGatedFinalMs?: number;
   /** Clock for hold deadlines (defaults to Date.now); keep it in step with setTimer. */
   now?: () => number;
   /** Injectable timers (defaults to globalThis setTimeout / clearTimeout). */
@@ -631,37 +879,81 @@ const NOT_A_CONTINUATION_PATTERN =
 const DANGLING_COMMAND_PATTERN =
   /\b(?:to|called|named|labell?ed|titled|as|between|and|with|from|of|into|next\s+to|below|above|beside)$/iu;
 
+/** Whether words after a pause belong to the held command, by the words alone. */
+export type ContinuationVerdict =
+  | "joins"
+  /** Neither like more of the command nor like talk ("the billing service"). */
+  | "unclear"
+  /** Clearly something else: "no", "thanks Bob", talk about the meeting. */
+  | "refused";
+
 /**
- * True when `text` reads as the continuation of a held command rather than as
+ * "joins" when `text` reads as the continuation of a held command rather than as
  * a sentence of its own: a naming fragment ("called Orders"), a connective
  * command ("and connect it to the API", "then make it red"), a placement
  * ("next to the API", "below the cache"), a colour ("in red"), a connection
  * end ("to the API"), or — when the held command is left open ("rename it
  * to", "add a box called") — a short noun phrase completing it ("Payments").
  */
-export function isCommandContinuationUtterance(text: string, heldCommand = ""): boolean {
+export function continuationVerdict(text: string, heldCommand = ""): ContinuationVerdict {
   const fragment = normalizeBrowserWakeCommand(text).replace(/[\s.!?]+$/u, "").trim();
   if (!fragment || FILLER_ONLY_PATTERN.test(fragment) || wordCount(fragment) > 12) {
-    return false;
+    return "refused";
   }
   if (MEETING_TALK_PATTERN.test(fragment.replace(LABEL_PAYLOAD_PATTERN, "$1"))) {
-    return false;
+    return "refused";
   }
   if (isConnectiveCommandUtterance(fragment)) {
-    return true;
+    return "joins";
   }
   if (NOT_A_CONTINUATION_PATTERN.test(fragment)) {
-    return false;
+    return "refused";
   }
   if (CONTINUATION_FRAGMENT_PATTERNS.some((pattern) => pattern.test(fragment))) {
-    return true;
+    return "joins";
   }
-  const held = heldCommand.replace(/[\s,.;:!?]+$/u, "");
-  return (
-    DANGLING_COMMAND_PATTERN.test(held) &&
+  return leavesCommandOpen(heldCommand) &&
     wordCount(fragment) <= 5 &&
     !isCommandShapedUtterance(fragment)
-  );
+    ? "joins"
+    : "unclear";
+}
+
+export function isCommandContinuationUtterance(text: string, heldCommand = ""): boolean {
+  return continuationVerdict(text, heldCommand) === "joins";
+}
+
+/** The command ends in a word that needs another: "rename it to", "add a box called". */
+export function leavesCommandOpen(command: string): boolean {
+  return DANGLING_COMMAND_PATTERN.test(command.replace(/[\s,.;:!?]+$/u, ""));
+}
+
+/** Talk that is never a name, not even right after "rename it to". */
+const ASIDE_PATTERN =
+  /^(?:(?:hmm+|um+|uh+|so|well|okay|ok|oh|no|yeah)[\s,.]+)*(?:let\s+me\s+(?:think|see|check)\b|hold\s+on\b|hang\s+on\b|(?:just\s+)?(?:one|a)\s+(?:sec(?:ond)?|moment|minute)$|give\s+me\s+a\b|wait(?:\s+a\s+\w+)?$|sorry$|go\s+ahead$|i\s+don't\s+know\b|i'm\s+not\s+sure\b|never\s*mind\b|you're\s+(?:on\s+mute|muted)\b|(?:to|as|called|named)\s+what$|what$|what\s+(?:do|did|should|shall|would|are|were)\s+(?:we|you|i|they)\b|thanks\b|thank\s+you\b)/iu;
+
+const REPLY_PATTERN =
+  /^(?:what|who|whom|whose|why|when|where|which|how|wait|sorry|never\s*mind|hello|hi|hey|bye)\b|^(?:i|you|we|he|she|they|it|that|there|who|what)'(?:s|re|m|ll|ve|d)\b|^to\s+(?:be|me|you|him|her|them|us|what|who|whom|which|it|i|we|he|she|they|add|answer|begin|clarify|conclude|confirm|recap|repeat|start|sum|summari[sz]e)\b/iu;
+
+function asSaid(text: string): string {
+  return normalizeBrowserWakeCommand(text).replace(/[\u2018\u2019]/gu, "'");
+}
+
+/** "Let me think", "You're on mute": said to the room, whatever came before. */
+export function isAside(text: string): boolean {
+  const said = asSaid(text).replace(/[\s.!?,;:]+$/u, "");
+  return ASIDE_PATTERN.test(said) || CONVERSATIONAL_ANSWER_PATTERN.test(said);
+}
+
+/**
+ * As above, or a reply that could pass for the rest of a command that is not
+ * waiting for a name: "Why?", "To be honest", "It's broken".
+ */
+export function isReplyToTheRoom(text: string): boolean {
+  const said = asSaid(text);
+  // "To payments?" is how speech recognition writes an unsure "to payments".
+  const asks = /\?\s*$/u.test(said) && !/^to\s/iu.test(said);
+  return asks || isAside(said) || REPLY_PATTERN.test(said);
 }
 
 /**
@@ -686,12 +978,17 @@ export function isCommandContinuationUtterance(text: string, heldCommand = ""): 
  * immediately.
  */
 export class VoiceCommandCoalescer {
-  private readonly onFlush: (decision: VoiceRouteDecision) => void;
+  private readonly onFlush: (decision: VoiceRouteDecision, info: VoiceCoalescerFlushInfo) => void;
+  private readonly onHold: ((decision: VoiceRouteDecision) => void) | undefined;
+  private readonly flushImmediately: ((decision: VoiceRouteDecision) => boolean) | undefined;
+  private readonly continuesHeldCommand: VoiceCommandCoalescerConfig["continuesHeldCommand"];
+  private readonly liveDrawing: () => boolean;
   private readonly holdMs: number;
   private readonly activityHoldMs: number;
   private readonly maxHoldMs: number;
   private readonly gateHoldMs: number;
   private readonly trailingGraceMs: number;
+  private readonly lateGatedFinalMs: number;
   private readonly now: () => number;
   private readonly setTimer: (callback: () => void, ms: number) => unknown;
   private readonly clearTimer: (handle: unknown) => void;
@@ -701,14 +998,28 @@ export class VoiceCommandCoalescer {
   private deadline = 0;
   private timer: unknown = null;
   private gateOpen = false;
+  /** When the held command was first held (merges do not reset it). */
+  private firstHeldAt = 0;
+  private mergeCount = 0;
+  private lastActivityAt: number | null = null;
+  /** What the pending timer means when it fires. */
+  private timerReason: VoiceCoalescerFlushReason = "timer";
 
   constructor(config: VoiceCommandCoalescerConfig) {
     this.onFlush = config.onFlush;
+    this.onHold = config.onHold;
+    this.flushImmediately = config.flushImmediately;
+    this.continuesHeldCommand = config.continuesHeldCommand;
+    this.liveDrawing = config.liveDrawing ?? (() => false);
     this.holdMs = config.holdMs ?? VOICE_COALESCE_HOLD_MS;
     this.activityHoldMs = config.activityHoldMs ?? VOICE_COALESCE_ACTIVITY_HOLD_MS;
     this.maxHoldMs = config.maxHoldMs ?? VOICE_COALESCE_MAX_HOLD_MS;
     this.gateHoldMs = config.gateHoldMs ?? VOICE_COALESCE_GATE_HOLD_MS;
     this.trailingGraceMs = config.trailingGraceMs ?? VOICE_COALESCE_TRAILING_GRACE_MS;
+    this.lateGatedFinalMs = Math.max(
+      this.trailingGraceMs,
+      config.lateGatedFinalMs ?? VOICE_COALESCE_LATE_GATED_FINAL_MS,
+    );
     this.now = config.now ?? (() => Date.now());
     this.setTimer =
       config.setTimer ?? ((callback, ms) => globalThis.setTimeout(callback, ms));
@@ -726,16 +1037,41 @@ export class VoiceCommandCoalescer {
   push(decision: VoiceRouteDecision): void {
     if (this.held && this.continuesHeld(decision)) {
       this.held = mergeDecision(this.held, decision.command, decision.transcript);
-      this.holdFromNow();
+      this.mergeCount += 1;
+      if (this.isLateGatedFinal(decision)) {
+        this.holdForLateGatedFinal();
+      } else {
+        this.holdFromNow();
+      }
+      this.notifyHold();
       return;
     }
-    this.flush();
+    this.flushAs("new-command");
     this.held = { ...decision };
-    if (IMMEDIATE_COMMAND_PATTERN.test(decision.command.trim())) {
-      this.flush();
+    this.firstHeldAt = this.now();
+    this.mergeCount = 0;
+    this.lastActivityAt = null;
+    const command = decision.command.trim();
+    if (
+      IMMEDIATE_COMMAND_PATTERN.test(command) ||
+      (!this.gateOpen &&
+        this.flushImmediately !== undefined &&
+        !leavesCommandOpen(command) &&
+        this.flushImmediately(this.held))
+    ) {
+      this.flushAs("immediate");
       return;
     }
-    this.holdFromNow();
+    if (this.isLateGatedFinal(decision)) {
+      // The palm already dropped, possibly in a thinking pause before the
+      // provider finalized this turn: hold long enough for a resumed
+      // continuation's first interim (speech activity then stretches it, as
+      // for any held command).
+      this.holdForLateGatedFinal();
+    } else {
+      this.holdFromNow();
+    }
+    this.notifyHold();
   }
 
   /**
@@ -754,16 +1090,43 @@ export class VoiceCommandCoalescer {
     if (!text || FILLER_ONLY_PATTERN.test(text)) {
       return false;
     }
-    if (!isCommandContinuationUtterance(text, this.held.command)) {
+    if (!this.isContinuation(this.held, text)) {
       // Room talk finalized while the command was held. Whatever speech
       // stretched the hold was this sentence, not a continuation: fall back
       // to the ordinary hold.
-      this.scheduleAt(Math.min(this.deadline, this.now() + this.currentHoldMs()));
+      const fallback = this.now() + this.currentHoldMs();
+      if (fallback < this.deadline) {
+        this.scheduleAt(fallback, "room-talk");
+      }
       return false;
     }
     this.held = mergeDecision(this.held, text, transcript);
+    this.mergeCount += 1;
     this.holdFromNow();
+    this.notifyHold();
     return true;
+  }
+
+  /**
+   * The held command as it would read with this speech added, or null when
+   * the speech would not join it. `decision` is what the router made of the
+   * speech, if it routed. Changes nothing.
+   */
+  previewContinuation(
+    transcript: string,
+    decision: VoiceRouteDecision | null = null,
+  ): VoiceRouteDecision | null {
+    if (!this.held) return null;
+    if (decision) {
+      return this.continuesHeld(decision)
+        ? mergeDecision(this.held, decision.command, decision.transcript)
+        : null;
+    }
+    if (classifyBrowserWakeTranscript(transcript).wakeDetected) return null;
+    const text = normalizeBrowserWakeCommand(transcript);
+    return text && !FILLER_ONLY_PATTERN.test(text) && this.isContinuation(this.held, text)
+      ? mergeDecision(this.held, text, transcript)
+      : null;
   }
 
   /**
@@ -771,18 +1134,38 @@ export class VoiceCommandCoalescer {
    * provider "speech started" events). While a command is held, keeps it
    * held for at least VOICE_COALESCE_ACTIVITY_HOLD_MS after the latest
    * activity, so a continuation still being spoken can finalize and merge —
-   * but never past VOICE_COALESCE_MAX_HOLD_MS from when it was held. No-op
-   * when nothing is held.
+   * but never past VOICE_COALESCE_MAX_HOLD_MS from when it was held (longer
+   * for a continuation live drawing is showing). No-op when nothing is held.
+   *
+   * Pass the interim text of a new provider turn when there is one: an
+   * interim that carries the wake word is the start of the next command,
+   * which is never merged into the held one, so the held command flushes at
+   * once instead of waiting. (Leave it out for a late interim of the turn
+   * that was just finalized.)
    */
-  noteSpeechActivity(): void {
+  noteSpeechActivity(interimTranscript?: string): void {
     if (!this.held) {
       return;
     }
     const now = this.now();
-    const cap = this.heldSince + Math.max(this.maxHoldMs, this.gateOpen ? this.gateHoldMs : 0);
+    this.lastActivityAt = now;
+    if (interimTranscript && this.startsNextCommand(interimTranscript)) {
+      this.flushAs("wake-interim");
+      return;
+    }
+    const joining =
+      interimTranscript !== undefined &&
+      this.liveDrawing() &&
+      this.previewContinuation(interimTranscript) !== null;
+    const cap =
+      this.heldSince +
+      Math.max(
+        joining ? VOICE_COALESCE_CONTINUATION_MAX_HOLD_MS : this.maxHoldMs,
+        this.gateOpen ? this.gateHoldMs : 0,
+      );
     const extended = Math.min(now + this.activityHoldMs, cap);
     if (extended > this.deadline) {
-      this.scheduleAt(extended);
+      this.scheduleAt(extended, this.timerReason === "gate-drop" ? "gate-drop" : "timer");
     }
   }
 
@@ -798,24 +1181,74 @@ export class VoiceCommandCoalescer {
     if (!this.held) {
       return;
     }
-    this.scheduleAt(this.now() + (open ? this.gateHoldMs : this.trailingGraceMs));
+    if (open) {
+      this.scheduleAt(this.now() + this.gateHoldMs, "timer");
+    } else {
+      this.scheduleAt(this.now() + this.trailingGraceMs, "gate-drop");
+    }
+    this.notifyHold();
   }
 
   /** Emits the held command now. Returns it (or null when nothing was held). */
   flush(): VoiceRouteDecision | null {
-    this.cancelTimer();
-    const held = this.held;
-    this.held = null;
-    if (held) {
-      this.onFlush(held);
-    }
-    return held;
+    return this.flushAs("explicit");
   }
 
   /** Drops the held command without emitting it (session teardown). */
   cancel(): void {
     this.cancelTimer();
     this.held = null;
+  }
+
+  private flushAs(reason: VoiceCoalescerFlushReason): VoiceRouteDecision | null {
+    this.cancelTimer();
+    const held = this.held;
+    this.held = null;
+    if (held) {
+      const now = this.now();
+      this.onFlush(held, {
+        heldMs: Math.max(0, now - this.firstHeldAt),
+        merged: this.mergeCount > 0,
+        mergeCount: this.mergeCount,
+        flushReason: reason,
+        lastInterimAgoMs: this.lastActivityAt === null ? null : Math.max(0, now - this.lastActivityAt),
+      });
+    }
+    return held;
+  }
+
+  private notifyHold(): void {
+    if (this.held && this.onHold) {
+      this.onHold({ ...this.held });
+    }
+  }
+
+  /** A gated final routed through the grace window after the palm dropped. */
+  private isLateGatedFinal(decision: VoiceRouteDecision): boolean {
+    return (
+      !this.gateOpen &&
+      (decision.channel === "gated-ptt" || decision.channel === "gated-scoped")
+    );
+  }
+
+  private holdForLateGatedFinal(): void {
+    const now = this.now();
+    this.heldSince = now;
+    this.scheduleAt(now + this.lateGatedFinalMs, "gate-drop");
+  }
+
+  /**
+   * An interim that addresses Airo afresh. A decision with its own wake word
+   * is never merged into the held command, so waiting longer cannot change
+   * what runs; it only delays it.
+   */
+  private startsNextCommand(interimTranscript: string): boolean {
+    // The wake word alone ("Airo …") may open narration about Airo ("Airo is
+    // great"), whose final is room talk and leaves the hold in place. Only an
+    // interim that already carries a command after the wake word is the next
+    // command, the same condition under which its final routes as a new wake
+    // decision.
+    return classifyBrowserWakeTranscript(interimTranscript).commands.length > 0;
   }
 
   private continuesHeld(decision: VoiceRouteDecision): boolean {
@@ -841,7 +1274,16 @@ export class VoiceCommandCoalescer {
     }
     // Even through an open palm gate, only continuation-shaped speech merges;
     // anything else is its own gated command.
-    return isCommandContinuationUtterance(text, held.command);
+    // Every word said through the palm is meant for Airo, so nothing is kept out.
+    if (decision.channel !== "follow-up" && isCommandContinuationUtterance(text, held.command)) {
+      return true;
+    }
+    return this.isContinuation(held, text);
+  }
+
+  private isContinuation(held: VoiceRouteDecision, text: string): boolean {
+    const verdict = continuationVerdict(text, held.command);
+    return this.continuesHeldCommand?.(held.command, text, verdict) ?? verdict === "joins";
   }
 
   private currentHoldMs(): number {
@@ -852,15 +1294,16 @@ export class VoiceCommandCoalescer {
   private holdFromNow(): void {
     const now = this.now();
     this.heldSince = now;
-    this.scheduleAt(now + this.currentHoldMs());
+    this.scheduleAt(now + this.currentHoldMs(), "timer");
   }
 
-  private scheduleAt(deadline: number): void {
+  private scheduleAt(deadline: number, reason: VoiceCoalescerFlushReason): void {
     this.cancelTimer();
     this.deadline = deadline;
+    this.timerReason = reason;
     this.timer = this.setTimer(() => {
       this.timer = null;
-      this.flush();
+      this.flushAs(this.timerReason);
     }, Math.max(0, deadline - this.now()));
   }
 
@@ -891,4 +1334,19 @@ function mergeDecision(
     command,
     transcript: `${held.transcript} ${continuationTranscript}`.trim(),
   };
+}
+
+/**
+ * The interim text to pass to VoiceCommandCoalescer.noteSpeechActivity: the
+ * transcript for a new provider turn, or undefined for a late interim of the
+ * turn that was just finalized (its words are already in the held command, so
+ * they only count as activity and never start the next command).
+ */
+export function coalescerInterimText(
+  transcript: string,
+  turn: string | number | undefined,
+  lastFinalTurn: string | number | undefined,
+): string | undefined {
+  const lateInterim = turn !== undefined && turn === lastFinalTurn;
+  return lateInterim ? undefined : transcript;
 }

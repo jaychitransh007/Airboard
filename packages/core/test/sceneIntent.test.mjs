@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { parseBoardSceneIntent } from "../src/sceneIntent.ts";
+import { inferSemanticNodeForLabel } from "../src/semanticCapabilities.ts";
+import { canonicalShapeKind } from "../src/shapeCatalog.ts";
 
 test("parses deterministic v2 creation intents", () => {
   assert.deepEqual(parseBoardSceneIntent("Airo, add a 4 by 5 table"), {
@@ -423,5 +425,162 @@ test("narration still does not parse as a command", () => {
     "the API should be bigger than that",
   ]) {
     assert.equal(parseBoardSceneIntent(sentence), null, sentence);
+  }
+});
+
+test("everyday system words create the shape the AI planner draws for them", () => {
+  for (const [command, shapeKind, name] of [
+    ["add a cache", "horizontal-cylinder", "Cache"],
+    ["add a load balancer", "hexagon", "Load Balancer"],
+    ["add a browser", "frontend", "Browser"],
+    ["add a mobile app", "mobile", "Mobile App"],
+    ["add a bucket", "storage", "Bucket"],
+    ["add a worker", "server", "Worker"],
+  ]) {
+    assert.deepEqual(parseBoardSceneIntent(command), {
+      type: "create", kind: "shape", shapeKind, label: name, generatedLabel: true,
+    }, command);
+    assert.equal(inferSemanticNodeForLabel(name).shape, shapeKind, `${name} is drawn alike on both paths`);
+  }
+});
+
+test("words around a system word are read as they are around a catalog name", () => {
+  assert.deepEqual(parseBoardSceneIntent("Airo, please add a redis cache."), {
+    type: "create", kind: "shape", shapeKind: "horizontal-cylinder", label: "Redis Cache",
+  });
+  assert.equal(parseBoardSceneIntent("add an NGINX load balancer").label, "NGINX Load Balancer");
+  assert.equal(parseBoardSceneIntent("add an S3 bucket").label, "S3 Bucket");
+  assert.deepEqual(parseBoardSceneIntent("add a cache called Orders"), {
+    type: "create", kind: "shape", shapeKind: "horizontal-cylinder", label: "Orders",
+  });
+  // Words that do not name anything stay out of the label, so it is numbered.
+  for (const command of ["add a big red cache", "add another cache", "add one cache", "add the cache"]) {
+    assert.deepEqual(parseBoardSceneIntent(command), {
+      type: "create", kind: "shape", shapeKind: "horizontal-cylinder", label: "Cache", generatedLabel: true,
+    }, command);
+  }
+  assert.deepEqual(parseBoardSceneIntent("add a cache next to the API"), {
+    type: "create",
+    kind: "shape",
+    shapeKind: "horizontal-cylinder",
+    label: "Cache",
+    generatedLabel: true,
+    placement: { direction: "right", target: "visible_label", label: "API" },
+  });
+  // Speech puts a comma where the speaker paused.
+  assert.deepEqual(
+    parseBoardSceneIntent("add a cache, next to the API"),
+    parseBoardSceneIntent("add a cache next to the API"),
+  );
+  assert.deepEqual(parseBoardSceneIntent("add a cache, here"), parseBoardSceneIntent("add a cache here"));
+  assert.deepEqual(parseBoardSceneIntent("add an Orders worker here"), {
+    type: "create",
+    kind: "shape",
+    shapeKind: "server",
+    label: "Orders Worker",
+    placement: { target: "pointer" },
+  });
+  // A catalog name at the end still decides the shape.
+  assert.equal(parseBoardSceneIntent("add a cache server").shapeKind, "server");
+  assert.equal(parseBoardSceneIntent("add a worker queue").shapeKind, "queue");
+});
+
+test("a system word can be created already connected", () => {
+  assert.deepEqual(parseBoardSceneIntent("add a cache that is connected to the API"), {
+    type: "create_connected",
+    shapeKind: "horizontal-cylinder",
+    label: "Cache",
+    generatedLabel: true,
+    to: label("API"),
+    pathKind: "bent",
+  });
+  assert.deepEqual(parseBoardSceneIntent("add a load balancer named Edge that is connected to Checkout"), {
+    type: "create_connected",
+    shapeKind: "hexagon",
+    label: "Edge",
+    to: label("Checkout"),
+    pathKind: "bent",
+  });
+});
+
+test("system words are for creating only", () => {
+  for (const word of ["cache", "load balancer", "browser", "mobile app", "bucket", "worker"]) {
+    // The catalog's names also decide which shapes "delete the cache" finds.
+    assert.equal(canonicalShapeKind(word), null, word);
+    assert.deepEqual(parseBoardSceneIntent(`delete the ${word}`), { type: "delete", target: label(word) });
+    for (const command of [
+      `change it to a ${word}`,
+      `turn it into a ${word}`,
+      `make it a ${word}`,
+      `make the API a ${word}`,
+      `make orders a ${word}`,
+      `no, I meant a ${word}`,
+    ]) {
+      assert.equal(parseBoardSceneIntent(command), null, command);
+    }
+  }
+});
+
+test("a sentence that only mentions a system word is left for Airo", () => {
+  for (const command of [
+    // Several things, or a clause.
+    "add a database and a cache",
+    "add a cache and a worker",
+    "add a cache between the API and the database",
+    "add a cache for the API",
+    "add a load balancer in front of the API",
+    // Plurals and counts.
+    "add caches",
+    "add two caches",
+    "add three workers",
+    "add 2 load balancers",
+    "add a couple of browsers",
+    // The word does not end the shape phrase.
+    "make a browser tab for the docs",
+    "add a browser tab",
+    "add a worker thread",
+    "add a bucket list",
+    "add a cache key",
+    // The word is where something happens, not the thing to draw.
+    "put everything in the browser",
+    "put files in a bucket",
+    "add a comment about the cache",
+    "add logs to the bucket",
+    "add me a cache",
+    "make sure the browser",
+    "make sure we cache",
+    "put API behind load balancer",
+    "put requests through load balancer",
+    "add login via mobile app",
+    "create sessions per browser",
+    "add a queue per worker",
+    "add monitoring around load balancer",
+    "draw an arrow toward worker",
+    "add a cache near browser",
+    "add Redis near load balancer",
+    "put user opposite browser",
+    // What something should do, not a thing to draw.
+    "make users clear cache",
+    "make requests skip cache",
+    "make the API use cache",
+    "make Chrome default browser",
+    // A list, even a short one.
+    "add Redis, load balancer",
+    "add an API, cache",
+    "add a user, browser next to the API",
+  ]) {
+    assert.equal(parseBoardSceneIntent(command), null, command);
+  }
+  // The same words inside a name still name the shape.
+  for (const [command, name] of [
+    ["add an in memory cache", "In Memory Cache"],
+    ["add a per user cache", "Per User Cache"],
+    ["make a rate limit token bucket", "Rate Limit Token Bucket"],
+    ["make the redis cache", "Redis Cache"],
+    ["add a redis cache, called Look, listen", null],
+    ["add a redis cache, called Sessions", "Sessions"],
+    ["add a redis cache, next to the API", "Redis Cache"],
+  ]) {
+    assert.equal(parseBoardSceneIntent(command)?.label ?? null, name, command);
   }
 });

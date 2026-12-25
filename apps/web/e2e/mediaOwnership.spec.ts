@@ -36,14 +36,15 @@ test("standalone keeps a quiet top bar and no Airo switch", async ({ page }) => 
   await expect(onboarding).toBeVisible();
   await onboarding.click();
 
-  // The top bar holds only Share and one menu.
+  // The top bar holds only whether Airo can hear (voice needs a signed-in
+  // board, so not here), Share and one menu.
   const toolbar = page.locator(".canvas-toolbar");
   const controlOrder = await toolbar
     .locator(":scope > button, :scope > .canvas-more > button")
     .evaluateAll((buttons) =>
       buttons.map((button) => button.getAttribute("aria-label") ?? button.textContent?.trim()),
     );
-  expect(controlOrder).toEqual(["Share", "More board actions"]);
+  expect(controlOrder).toEqual(["Voice off. Why Airo can't hear you", "Share", "More board actions"]);
 
   // Voice and hands start on their own, so there is nothing to switch on.
   const copilot = page.getByTestId("canvas-copilot");
@@ -139,12 +140,12 @@ test("a board asks for the camera as soon as it opens, without a click", async (
   expect(await page.evaluate(() => window.__gumCalls)).toBe(1);
 });
 
-test("a board never prompts for what the browser has blocked, and says so", async ({ page }) => {
-  await page.addInitScript(() => {
+async function openWithBlocked(page: Page, blocked: string[]) {
+  await page.addInitScript((names) => {
     window.__gumCalls = 0;
     Object.defineProperty(navigator.permissions, "query", {
       configurable: true,
-      value: async () => ({ state: "denied" }),
+      value: async ({ name }: { name: string }) => ({ state: names.includes(name) ? "denied" : "prompt" }),
     });
     Object.defineProperty(navigator.mediaDevices, "getUserMedia", {
       configurable: true,
@@ -153,10 +154,23 @@ test("a board never prompts for what the browser has blocked, and says so", asyn
         throw new Error("getUserMedia must not run while permission is denied");
       },
     });
-  });
-
+  }, blocked);
   await page.goto("/?testStandalone=1");
-  await expect(page.getByTestId("canvas-copilot").getByText("Camera and microphone are blocked")).toBeVisible();
+}
+
+test("a board never prompts for what the browser has blocked, and says so", async ({ page }) => {
+  await openWithBlocked(page, ["camera", "microphone"]);
+  await expect(
+    page.getByTestId("canvas-copilot").getByText("Your browser is blocking the camera and microphone."),
+  ).toBeVisible();
+  await page.waitForTimeout(500);
+  expect(await page.evaluate(() => window.__gumCalls)).toBe(0);
+});
+
+test("a board with only the camera blocked says only that, and doesn't prompt", async ({ page }) => {
+  // Voice isn't available on this board, so nothing asks for the microphone.
+  await openWithBlocked(page, ["camera"]);
+  await expect(page.getByTestId("canvas-copilot").getByText("Your browser is blocking the camera.")).toBeVisible();
   await page.waitForTimeout(500);
   expect(await page.evaluate(() => window.__gumCalls)).toBe(0);
 });

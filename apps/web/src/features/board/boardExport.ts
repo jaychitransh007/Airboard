@@ -81,26 +81,26 @@ function canvasBlob(canvas: HTMLCanvasElement, type: string, quality?: number): 
  * JPEG has no transparency, so the board is drawn over its own background
  * colour (white when the canvas is see-through) before encoding.
  */
-async function flattenedJpeg(canvas: HTMLCanvasElement): Promise<Uint8Array> {
+async function flattenedJpeg(canvas: HTMLCanvasElement, background: string): Promise<Uint8Array> {
   const flat = document.createElement("canvas");
   flat.width = canvas.width;
   flat.height = canvas.height;
   const context = flat.getContext("2d");
   if (!context) throw new Error("EXPORT_FAILED");
-  const background = getComputedStyle(canvas).backgroundColor;
   context.fillStyle = !background || /rgba\(.*,\s*0\)$|transparent/.test(background) ? "#ffffff" : background;
   context.fillRect(0, 0, flat.width, flat.height);
   context.drawImage(canvas, 0, 0);
   return new Uint8Array(await (await canvasBlob(flat, "image/jpeg", 0.92)).arrayBuffer());
 }
 
-export async function downloadCanvasPdf(canvas: HTMLCanvasElement): Promise<void> {
+/** `onScreen` is the canvas on the page that `canvas` is a picture of: it has the size and background. */
+export async function downloadCanvasPdf(canvas: HTMLCanvasElement, onScreen = canvas): Promise<void> {
   const pdf = pdfFromJpeg(
-    await flattenedJpeg(canvas),
+    await flattenedJpeg(canvas, getComputedStyle(onScreen).backgroundColor),
     canvas.width,
     canvas.height,
-    canvas.clientWidth || canvas.width,
-    canvas.clientHeight || canvas.height,
+    onScreen.clientWidth || canvas.width,
+    onScreen.clientHeight || canvas.height,
   );
   const url = URL.createObjectURL(new Blob([pdf], { type: "application/pdf" }));
   const anchor = document.createElement("a");

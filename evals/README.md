@@ -85,6 +85,7 @@ Undo.
 | `interactions/v1.json` | Canonical full-pipeline and cross-modal cases |
 | `voice-intent/` | Production semantic contract seeds and meeting-style negatives |
 | `provider-events/` | Redacted STT/provider protocol replay |
+| `live-drafts/deepgram-flux.v1.json` | Word-by-word speech-service timelines of 448 commands spoken by synthetic voices: what had been heard at each moment, before and after the speaker stopped |
 | `audio/` | Audio scenario contract and restricted-asset manifest |
 | `gesture/` | Landmark replay contract and restricted-asset manifest |
 | `capability-coverage/` | Evidence matrix for shipped actions, nodes, references, channels, gestures, and surfaces |
@@ -137,7 +138,7 @@ an outcome: `quiet`, `changes_board`, `acts`, `asks_clarification`,
 
 | Command | Intended use | Provider/media policy |
 | --- | --- | --- |
-| `pnpm eval:pr` | Every PR: schemas, policy, coverage, deterministic text, grounded negatives, recorded semantic negatives, mocked pipelines, provider replay, landmark replay, properties, seeded faults, and core Chromium journeys | Fully offline; blocking |
+| `pnpm eval:pr` | Every PR: schemas, policy, coverage, deterministic text, grounded negatives, recorded semantic negatives, mocked pipelines, provider replay, landmark replay, properties, and seeded faults. Eval CLIs only: unit and script tests run once, in `pnpm test` and `pnpm test:scripts`, and browser journeys run in the CI E2E job | Fully offline; blocking |
 
 The live-provider tiers (`eval:canary`, `eval:nightly`, `eval:release`) and the
 real-device tier (`eval:device`), with their `evals.yml` and `device-evals.yml`
@@ -151,6 +152,7 @@ Useful focused commands include:
 pnpm eval:interactions
 pnpm eval:contract
 pnpm eval:provider-events
+pnpm eval:live-drawing
 pnpm eval:semantic
 pnpm eval:semantic-negatives
 pnpm eval:audio
@@ -161,9 +163,18 @@ pnpm eval:quality-report
 pnpm eval:quality
 ```
 
-`pnpm eval:pr -- --skip-browser` is the fast offline diagnostic variant; it is
-not the merge gate. Set `AIRBOARD_EVAL_RUN_ID` to obtain a stable artifact
-directory.
+`pnpm eval:live-drawing` plays the recorded word timelines through the real
+router, command hold and live drawing, and measures from the end of the last
+word. It fails when the right drawing takes over 0.1 s typically or 0.35 s in
+the slow case, when more than 3 in 100 commands draw something wrong on the
+way, or when any of the 60 meeting-talk lines draws anything as it was spoken. Two of
+those lines ("make a note", "make it black") may draw when the speaker also
+stops at the worst place right after a command. `--verbose` lists every command
+that did not end as spoken; most of them are misheard names.
+
+`pnpm eval:pr` writes one summary, `artifacts/evals/latest/suite-results.json`,
+and the JSON report of each eval beside it. CI uploads nothing: a failing step
+prints its whole output in the job log.
 
 ## Provider adapters
 
@@ -346,9 +357,9 @@ kept as a diagnostic and is never substituted for end-to-action latency.
 
 ## Artifacts, aggregation, and replay
 
-Every composite run writes privacy-safe JSON, JUnit XML, Markdown, and HTML to
-`artifacts/evals/<run-id>/`. Reports contain the dataset hash, commit,
-environment, provider/model/prompt/schema versions, aggregate and slice
+Every composite run writes privacy-safe JSON to `artifacts/evals/latest/`
+(override with `--output-dir`); there are no JUnit, Markdown or HTML reports. Reports contain the dataset hash, commit,
+environment, aggregate and slice
 metrics, latency/cost distributions when observed, safe state diffs, failure
 taxonomy, and replay commands. They exclude raw media and customer content.
 

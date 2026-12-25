@@ -6,6 +6,7 @@ import {
   mediaPermissionLabel,
   queryMediaPermission,
   requestMediaAccess,
+  watchMediaPermissions,
 } from "../src/features/board/mediaPermissionPreference.ts";
 
 function fakeMedia(outcomes) {
@@ -59,6 +60,18 @@ test("a missing camera still lets voice start", async () => {
   assert.deepEqual(media.calls, [{ audio: true, video: true }, { audio: true, video: false }, { audio: false, video: true }]);
 });
 
+test("a camera another app is using was still allowed, so it can start later", async () => {
+  const both = fakeMedia(["NotReadableError", "ok", "NotReadableError"]);
+  assert.deepEqual(await requestMediaAccess({ audio: true, video: true }, both.getUserMedia), { audio: true, video: true });
+  const cameraOnly = fakeMedia(["AbortError"]);
+  assert.deepEqual(await requestMediaAccess({ audio: false, video: true }, cameraOnly.getUserMedia), { audio: true, video: true });
+  assert.equal(cameraOnly.calls.length, 1);
+  const refusedLater = fakeMedia(["NotReadableError", "ok", "NotAllowedError"]);
+  assert.deepEqual(await requestMediaAccess({ audio: true, video: true }, refusedLater.getUserMedia), { audio: true, video: false });
+  const noCamera = fakeMedia(["NotFoundError"]);
+  assert.deepEqual(await requestMediaAccess({ audio: false, video: true }, noCamera.getUserMedia), { audio: true, video: false });
+});
+
 test("nothing is asked when everything is already granted", async () => {
   const media = fakeMedia([]);
   assert.deepEqual(await requestMediaAccess({ audio: false, video: false }, media.getUserMedia), { audio: true, video: true });
@@ -89,4 +102,23 @@ test("permission labels stay plain and actionable", () => {
   assert.equal(mediaPermissionLabel("prompt"), "Ask once");
   assert.equal(mediaPermissionLabel("denied"), "Blocked");
   assert.equal(mediaPermissionLabel("unsupported"), "Browser managed");
+});
+
+test("a permission changed in the browser is noticed until the board closes", async () => {
+  const listeners = new Set();
+  const status = {
+    addEventListener: (_type, listener) => listeners.add(listener),
+    removeEventListener: (_type, listener) => listeners.delete(listener),
+  };
+  let changes = 0;
+  const stop = watchMediaPermissions(() => { changes += 1; }, {
+    // Firefox knows neither name, so the query itself fails.
+    query: async ({ name }) => (name === "microphone" ? status : Promise.reject(new TypeError("unknown"))),
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  for (const listener of listeners) listener();
+  assert.equal(changes, 1);
+  stop();
+  assert.equal(listeners.size, 0);
+  watchMediaPermissions(() => undefined, undefined)();
 });

@@ -109,11 +109,12 @@ doesn't interrupt it, and pan and zoom never start during a carry.
 
 ## If the camera stops
 
-If hand tracking hits an error, the camera is unplugged, or another app takes
-it, Airboard restarts the camera and hand tracking on its own after a few
-seconds. Your open-palm voice gesture works again once hands are back. If it
-can't restart after several tries, switch to another tab and back, or reload
-the board.
+If hand tracking hits an error, the camera is unplugged, or another app is
+using it, Airboard starts the camera and hand tracking again on its own after a
+few seconds. That includes a camera that was busy as the board opened. Your
+open-palm voice gesture works again once hands are back. Airboard keeps trying
+for about a minute. After that, switch to another tab and back, or reload the
+board.
 
 ## If a gesture conflicts
 

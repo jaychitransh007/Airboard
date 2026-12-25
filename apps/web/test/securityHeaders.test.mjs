@@ -34,7 +34,8 @@ test("a normal page gets a nonce-based CSP that refuses framing", () => {
   assert.deepEqual(csp["base-uri"], ["'self'"]);
   assert.deepEqual(csp["form-action"], ["'self'"]);
   assert.deepEqual(csp["frame-ancestors"], ["'none'"]);
-  assert.deepEqual(csp["worker-src"], ["'none'"]);
+  // Hand tracking's worker is a file of this build; blob: would let page script write its own.
+  assert.deepEqual(csp["worker-src"], ["'self'"]);
   assert.deepEqual(csp["font-src"], ["'self'"]);
   assert.deepEqual(csp["media-src"], ["'self'", "blob:"]);
   assert.deepEqual(csp["connect-src"], [

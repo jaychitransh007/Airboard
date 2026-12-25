@@ -14,6 +14,8 @@ import {
 } from "./creationToolCatalog.ts";
 
 export type SceneCreationOptions = {
+  /** Chosen by the caller when a draft and its final element must match. */
+  id?: string;
   boardId: string;
   creatorId?: string;
   point: { x: number; y: number };
@@ -33,7 +35,7 @@ export function createSceneElementForTool(
   tool: CreationToolId,
   options: SceneCreationOptions,
 ): BoardSceneElement | null {
-  const id = crypto.randomUUID();
+  const id = options.id ?? crypto.randomUUID();
   const base = {
     id,
     boardId: options.boardId,

@@ -75,7 +75,9 @@ export function contentSecurityPolicy(options: SecurityHeaderOptions): string {
     ["font-src", ["'self'"]],
     ["connect-src", ["'self'", api.http, api.socket, supabase, GITHUB_API_ORIGIN]],
     ["frame-src", embedFrameSources()],
-    ["worker-src", ["'none'"]],
+    // Hand tracking runs in a worker, from a script file of this build. No
+    // blob: here, so page script can't start a worker from text it made up.
+    ["worker-src", ["'self'"]],
     ["object-src", ["'none'"]],
     ["base-uri", ["'self'"]],
     ["form-action", ["'self'"]],

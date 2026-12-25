@@ -358,7 +358,13 @@ export function registerControlPlaneRoutes(
       .or(boardAccessFilter(context.profileId))
       .is("deleted_at", null)
       .maybeSingle();
-    if (error || !data) return reply.code(404).send({ error: "BOARD_NOT_FOUND" });
+    if (error) {
+      // Not "not found": the board is most likely fine, and people would take
+      // it for lost.
+      request.log.error({ err: error, boardId: request.params.boardId }, "board load failed");
+      return reply.code(503).send({ error: "BOARD_LOAD_FAILED" });
+    }
+    if (!data) return reply.code(404).send({ error: "BOARD_NOT_FOUND" });
     return { board: data };
   });
 

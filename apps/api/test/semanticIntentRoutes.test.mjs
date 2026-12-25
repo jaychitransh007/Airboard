@@ -444,7 +444,7 @@ test("a person's daily Airo allowance is checked before the model is called", as
   let remaining = 1;
   let failCount = false;
   const auth = {
-    ...fakeAuth({ entitledOrganizations: ["org-a"] }),
+    ...fakeAuth({ entitledOrganizations: ["org-a", "org-b"] }),
     client: {
       async rpc(name, params) {
         // The shared per-minute limit is counted separately from the allowance.
@@ -475,11 +475,11 @@ test("a person's daily Airo allowance is checked before the model is called", as
       endpoint: `http://127.0.0.1:${provider.address().port}/v1/responses`,
     },
   }, undefined, auth);
-  const send = (transcript) =>
+  const send = (transcript, person = "a") =>
     server.inject({
       method: "POST",
       url: "/intent/resolve",
-      headers: { origin, authorization: "Bearer user:a" },
+      headers: { origin, authorization: `Bearer user:${person}` },
       payload: requestBody(transcript),
     });
 
@@ -510,19 +510,73 @@ test("a person's daily Airo allowance is checked before the model is called", as
   assert.equal(exhausted.json().error, "DAILY_AIRO_LIMIT");
   assert.equal(providerCalls, 1);
 
-  // If the count itself fails, the command still goes through.
+  // If the count itself fails, commands still go through, counted here
+  // (test/dailyUsage.test.mjs covers how far), but not for someone who had
+  // already used theirs up.
   failCount = true;
-  assert.equal((await send("make the planner talk to the dataset")).json().error, "SEMANTIC_INTENT_PROVIDER_UNAVAILABLE");
+  assert.equal((await send("make the planner talk to the dataset")).json().error, "DAILY_AIRO_LIMIT");
+  assert.equal((await send("make the planner talk to the dataset", "b")).json().error, "SEMANTIC_INTENT_PROVIDER_UNAVAILABLE");
   assert.equal(providerCalls, 2);
 });
 
-test("a retried spoken turn is charged once, while a new turn is charged again", async (t) => {
+test("after an outage, a refused person doesn't use up the one call that tries the model again", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-25T12:00:00Z") });
   const { createServer } = await import("node:http");
   let providerCalls = 0;
   const provider = createServer((_request, response) => {
     providerCalls += 1;
     response.writeHead(500, { "content-type": "application/json" });
     response.end(JSON.stringify({ error: { code: "server_error" } }));
+  });
+  await new Promise((resolve) => provider.listen(0, "127.0.0.1", resolve));
+  t.after(() => provider.close());
+  const auth = {
+    ...fakeAuth({ entitledOrganizations: ["org-a", "org-b"] }),
+    client: {
+      rpc: async (name, params) => name === "consume_rate_limit"
+        ? { data: true, error: null }
+        : { data: params.p_profile_id === "profile-b" ? null : 1, error: null },
+    },
+  };
+  const server = Fastify();
+  t.after(() => server.close());
+  const config = productionConfig();
+  registerSemanticIntentRoutes(server, {
+    ...config,
+    dailyUsage: { airoCommands: 300, voiceSeconds: 600 },
+    semanticIntent: {
+      ...config.semanticIntent,
+      provider: "openai",
+      apiKey: "test-key",
+      endpoint: `http://127.0.0.1:${provider.address().port}/v1/responses`,
+    },
+  }, undefined, auth);
+  const send = async (person) => (await server.inject({
+    method: "POST",
+    url: "/intent/resolve",
+    headers: { origin, authorization: `Bearer user:${person}` },
+    payload: requestBody("make the planner talk to the dataset"),
+  })).json().error;
+
+  for (let attempt = 0; attempt < 3; attempt += 1) await send("a");
+  assert.equal(await send("a"), "SEMANTIC_INTENT_COOLING_DOWN");
+  assert.equal(providerCalls, 3);
+  t.mock.timers.tick(31_000);
+  assert.equal(await send("b"), "DAILY_AIRO_LIMIT");
+  assert.equal(await send("a"), "SEMANTIC_INTENT_PROVIDER_UNAVAILABLE", "tries the model again");
+  assert.equal(providerCalls, 4);
+});
+
+test("every call to the model is charged, whatever turn it names", async (t) => {
+  const { createServer } = await import("node:http");
+  let answer = "refuse";
+  let providerCalls = 0;
+  const provider = createServer((_request, response) => {
+    providerCalls += 1;
+    if (answer === "drop") return response.destroy();
+    // Not a plan: the model ran, so the call was billed, but it answered nothing useful.
+    response.writeHead(answer === "refuse" ? 500 : 200, { "content-type": "application/json" });
+    response.end(JSON.stringify(answer === "refuse" ? { error: { code: "server_error" } } : { id: "resp_1", output: [] }));
   });
   await new Promise((resolve) => provider.listen(0, "127.0.0.1", resolve));
   t.after(() => provider.close());
@@ -534,6 +588,88 @@ test("a retried spoken turn is charged once, while a new turn is charged again",
         if (name === "consume_rate_limit") return { data: true, error: null };
         if (name === "consume_service_daily_usage") return { data: 1, error: null };
         charges.push(params);
+        return { data: 1, error: null };
+      },
+    },
+  };
+  const config = productionConfig();
+  const newServer = () => {
+    const server = Fastify();
+    t.after(() => server.close());
+    registerSemanticIntentRoutes(server, {
+      ...config,
+      dailyUsage: { airoCommands: 300, voiceSeconds: 600 },
+      semanticIntent: {
+        ...config.semanticIntent,
+        provider: "openai",
+        apiKey: "test-key",
+        endpoint: `http://127.0.0.1:${provider.address().port}/v1/responses`,
+      },
+    }, undefined, auth);
+    return server;
+  };
+  let server = newServer();
+  const turn = requestBody("make the planner talk to the dataset");
+  const send = (payload) =>
+    server.inject({
+      method: "POST",
+      url: "/intent/resolve",
+      headers: { origin, authorization: "Bearer user:a" },
+      payload,
+    });
+
+  // The provider refused it, so it billed nothing: the app's one retry of
+  // that turn is not charged, and the next one is.
+  await send(turn);
+  assert.equal(charges.length, 1);
+  await send(turn);
+  assert.equal(providerCalls, 2);
+  assert.equal(charges.length, 1, "the refused call's charge carries over once");
+  // That retry was refused too, so its charge still bought nothing.
+  answer = "useless";
+  await send(turn);
+  assert.equal(charges.length, 1);
+  assert.equal(providerCalls, 3);
+  // Now the model has run on it. The same turn's name buys nothing more.
+  for (let call = 2; call <= 5; call += 1) {
+    await send(turn);
+    assert.equal(charges.length, call, "a turn is not free once charged");
+  }
+
+  // Another turn can't use a refused turn's charge.
+  server = newServer();
+  charges.length = 0;
+  answer = "refuse";
+  await send(turn);
+  await send(requestBody("make the planner talk to the dataset"));
+  assert.equal(charges.length, 2);
+
+  // A dropped connection doesn't say whether the model ran, so it is spent.
+  server = newServer();
+  charges.length = 0;
+  answer = "drop";
+  await send(turn);
+  await send(turn);
+  assert.equal(charges.length, 2);
+});
+
+test("calls sharing one turn at the same moment are each charged", async (t) => {
+  const { createServer } = await import("node:http");
+  const provider = createServer((_request, response) => {
+    setTimeout(() => {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ id: "resp_1", output: [] }));
+    }, 20);
+  });
+  await new Promise((resolve) => provider.listen(0, "127.0.0.1", resolve));
+  t.after(() => provider.close());
+  let charges = 0;
+  const auth = {
+    ...fakeAuth({ entitledOrganizations: ["org-a"] }),
+    client: {
+      async rpc(name) {
+        if (name === "consume_rate_limit") return { data: true, error: null };
+        if (name !== "consume_service_daily_usage") charges += 1;
         return { data: 1, error: null };
       },
     },
@@ -551,19 +687,14 @@ test("a retried spoken turn is charged once, while a new turn is charged again",
       endpoint: `http://127.0.0.1:${provider.address().port}/v1/responses`,
     },
   }, undefined, auth);
-  const body = requestBody("make the planner talk to the dataset");
-  const send = (payload) =>
-    server.inject({
-      method: "POST",
-      url: "/intent/resolve",
-      headers: { origin, authorization: "Bearer user:a" },
-      payload,
-    });
-  await send(body);
-  await send(body);
-  assert.equal(charges.length, 1, "the same voice turn is charged once");
-  await send(requestBody("make the planner talk to the dataset"));
-  assert.equal(charges.length, 2, "a new voice turn is charged");
+  const turn = requestBody("make the planner talk to the dataset");
+  await Promise.all(Array.from({ length: 3 }, () => server.inject({
+    method: "POST",
+    url: "/intent/resolve",
+    headers: { origin, authorization: "Bearer user:a" },
+    payload: turn,
+  })));
+  assert.equal(charges, 3);
 });
 
 test("recent keys expire after their window and stay bounded", () => {
@@ -579,6 +710,10 @@ test("recent keys expire after their window and stay bounded", () => {
   assert.equal(keys.has("b"), false, "the oldest key is dropped past the limit");
   assert.equal(keys.has("c"), true);
   assert.equal(keys.has("d"), true);
+  assert.equal(keys.take("c"), true, "a taken key was there");
+  assert.equal(keys.take("c"), false, "and is there only once");
+  now = 3_000;
+  assert.equal(keys.take("d"), false, "an expired key can't be taken");
 });
 
 test("the service's daily Airo total stops every account once reached, and refused people never count against it", async (t) => {
@@ -677,4 +812,217 @@ test("long narrations get a longer planning budget and fit the transcript limit"
   assert.equal(semanticIntentTimeoutForTranscript(5_000, 2_000), 20_000, "capped at 20 s");
   assert.equal(semanticIntentTimeoutForTranscript(30_000, 2_000), 30_000, "a larger configured budget wins");
   assert.equal(loadSemanticIntentConfig({ OPENAI_API_KEY: "k" }).maxTranscriptCharacters, 2_000);
+});
+
+test("the rate limit and the entitlement are looked up together, and a rate limit is reported first", async (t) => {
+  let entitlementCalled;
+  const entitlementSeen = new Promise((resolve) => {
+    entitlementCalled = resolve;
+  });
+  const base = fakeAuth({ entitledOrganizations: ["org-paid"] });
+  const auth = {
+    ...base,
+    async activeEntitlement(organizationId) {
+      entitlementCalled();
+      return base.activeEntitlement(organizationId);
+    },
+    client: {
+      async rpc(name) {
+        if (name !== "consume_rate_limit") return { data: 1, error: null };
+        // Finishes only once the entitlement lookup has started, so a
+        // sequential check would stall here until the test times out.
+        const started = await Promise.race([
+          entitlementSeen.then(() => true),
+          new Promise((resolve) => setTimeout(() => resolve(false), 2_000)),
+        ]);
+        overlapped.push(started);
+        return { data: rateAllowed, error: null };
+      },
+    },
+  };
+  let rateAllowed = true;
+  // The limiter swallows its own errors, so the overlap is checked here.
+  const overlapped = [];
+  const server = Fastify();
+  t.after(() => server.close());
+  registerSemanticIntentRoutes(server, productionConfig(), undefined, auth);
+  const send = (user) =>
+    server.inject({
+      method: "POST",
+      url: "/intent/resolve",
+      headers: { origin, authorization: `Bearer user:${user}` },
+      payload: requestBody(fanInTranscript),
+    });
+
+  assert.equal((await send("paid")).statusCode, 200);
+  const unentitled = await send("fresh");
+  assert.equal(unentitled.statusCode, 402);
+  assert.deepEqual(unentitled.json(), { error: "ACTIVE_ENTITLEMENT_REQUIRED" });
+
+  // Rate-limited and not entitled: the rate limit wins, as before.
+  rateAllowed = false;
+  const both = await send("fresh");
+  assert.equal(both.statusCode, 429);
+  assert.equal(both.json().error, "RATE_LIMITED");
+  assert.deepEqual(overlapped, [true, true, true], "the entitlement lookup starts while the rate limit is counted");
+});
+
+test("a seen entitlement is reused, a missing one is looked up again, and a 429 never waits for the lookup", async (t) => {
+  const base = fakeAuth({ entitledOrganizations: ["org-paid"] });
+  let slowEntitlement = false;
+  const auth = {
+    ...base,
+    async activeEntitlement(organizationId) {
+      if (slowEntitlement) await new Promise((resolve) => setTimeout(resolve, 3_000));
+      return base.activeEntitlement(organizationId);
+    },
+    client: {
+      async rpc(name) {
+        return { data: name === "consume_rate_limit" ? rateAllowed : 1, error: null };
+      },
+    },
+  };
+  let rateAllowed = true;
+  const server = Fastify();
+  t.after(() => server.close());
+  registerSemanticIntentRoutes(server, productionConfig(), undefined, auth);
+  const send = (user) =>
+    server.inject({
+      method: "POST",
+      url: "/intent/resolve",
+      headers: { origin, authorization: `Bearer user:${user}` },
+      payload: requestBody(fanInTranscript),
+    });
+
+  assert.equal((await send("paid")).statusCode, 200);
+  assert.equal((await send("paid")).statusCode, 200);
+  assert.deepEqual(base.calls.entitlement, ["org-paid"], "the second request trusts the seen entitlement");
+  assert.equal((await send("fresh")).statusCode, 402);
+  assert.equal((await send("fresh")).statusCode, 402);
+  assert.deepEqual(base.calls.entitlement, ["org-paid", "org-fresh", "org-fresh"], "no entitlement is never cached");
+
+  rateAllowed = false;
+  slowEntitlement = true;
+  const startedAt = Date.now();
+  const limited = await send("other");
+  assert.equal(limited.statusCode, 429);
+  assert.ok(Date.now() - startedAt < 1_500, "the refusal does not wait for the entitlement lookup");
+});
+
+test("a streamed planner answer keeps the browser's wire shape, and a server error inside the stream still trips the breaker", async (t) => {
+  const { createServer } = await import("node:http");
+  const { AIRBOARD_SEMANTIC_PLAN_TOOL_NAME, AIRBOARD_SEMANTIC_PLAN_CONTRACT_VERSION } = await import(
+    "@airboard/core/semantic-plan"
+  );
+  const plan = {
+    version: AIRBOARD_SEMANTIC_PLAN_CONTRACT_VERSION,
+    status: "resolved",
+    issueCode: "none",
+    clarificationQuestion: null,
+    missingSlots: [],
+    actions: [
+      { type: "create", nodeType: "database", label: "Orders", handle: "orders", placement: { kind: "auto" } },
+    ],
+  };
+  const item = {
+    id: "fc_1",
+    type: "function_call",
+    status: "completed",
+    name: AIRBOARD_SEMANTIC_PLAN_TOOL_NAME,
+    call_id: "call_1",
+    arguments: JSON.stringify(plan),
+  };
+  const event = (type, data) => `event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`;
+  let mode = "ok";
+  let providerCalls = 0;
+  const requestBodies = [];
+  const provider = createServer((request, response) => {
+    providerCalls += 1;
+    let raw = "";
+    request.on("data", (chunk) => {
+      raw += chunk;
+    });
+    request.on("end", () => {
+      requestBodies.push(JSON.parse(raw));
+      response.writeHead(200, { "content-type": "text/event-stream", "x-request-id": "req_route_stream" });
+      response.write(event("response.created", { response: { id: "resp_route", status: "in_progress" } }));
+      if (mode === "fail") {
+        response.end(event("response.failed", { response: { status: "failed", error: { code: "server_error" } } }));
+        return;
+      }
+      response.write(event("response.output_item.added", { output_index: 0, item: { ...item, arguments: "", status: "in_progress" } }));
+      response.write(event("response.output_item.done", { output_index: 0, item }));
+      response.end(
+        event("response.completed", {
+          response: {
+            id: "resp_route",
+            status: "completed",
+            output: [item],
+            usage: {
+              input_tokens: 100,
+              input_tokens_details: { cached_tokens: 90 },
+              output_tokens: 10,
+              output_tokens_details: { reasoning_tokens: 0 },
+              total_tokens: 110,
+            },
+          },
+        }),
+      );
+    });
+  });
+  await new Promise((resolve) => provider.listen(0, "127.0.0.1", resolve));
+  t.after(() => provider.close());
+
+  const server = Fastify();
+  t.after(() => server.close());
+  const config = makeConfig();
+  registerSemanticIntentRoutes(server, {
+    ...config,
+    semanticIntent: {
+      ...config.semanticIntent,
+      provider: "openai",
+      apiKey: "test-key",
+      stream: true,
+      endpoint: `http://127.0.0.1:${provider.address().port}/v1/responses`,
+    },
+  });
+  const send = () =>
+    server.inject({
+      method: "POST",
+      url: "/intent/resolve",
+      headers: { origin },
+      payload: requestBody("make the planner talk to the dataset"),
+    });
+
+  const ok = await send();
+  assert.equal(ok.statusCode, 200, ok.body);
+  const body = ok.json();
+  assert.deepEqual(Object.keys(body).sort(), ["metadata", "model", "plan", "provider"]);
+  assert.deepEqual(body.plan, plan);
+  // Exactly the keys the browser checks; the stream timings stay in the server log.
+  assert.deepEqual(Object.keys(body.metadata).sort(), [
+    "clientRequestId",
+    "providerProcessingMs",
+    "providerRequestId",
+    "responseId",
+    "responseModel",
+    "totalLatencyMs",
+    "usage",
+  ]);
+  assert.ok(
+    body.metadata.usage === null ||
+      JSON.stringify(Object.keys(body.metadata.usage).sort()) ===
+        JSON.stringify(["inputTokens", "outputTokens", "totalTokens"]),
+  );
+  assert.equal(requestBodies[0].stream, true);
+
+  mode = "fail";
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    assert.equal((await send()).json().error, "SEMANTIC_INTENT_PROVIDER_UNAVAILABLE");
+  }
+  assert.equal(providerCalls, 4);
+  const fastFail = await send();
+  assert.equal(fastFail.statusCode, 503);
+  assert.equal(fastFail.json().error, "SEMANTIC_INTENT_COOLING_DOWN");
+  assert.equal(providerCalls, 4);
 });

@@ -1,4 +1,5 @@
 import { blockedMediaHelp } from "./mediaPermissionHelp.ts";
+import { NO_MICROPHONE_MESSAGE } from "./microphoneStatus.ts";
 
 export const DEFAULT_REALTIME_TRANSCRIPTION_SAMPLE_RATE = 16_000;
 export const DEFAULT_REALTIME_TRANSCRIPTION_PATH = "/transcription/ws";
@@ -26,7 +27,8 @@ class AirboardPcmCaptureProcessor extends AudioWorkletProcessor {
   process(inputs) {
     const channel = inputs[0] && inputs[0][0];
     if (channel && channel.length) {
-      this.port.postMessage(channel.slice(0));
+      const samples = channel.slice(0);
+      this.port.postMessage({ samples, endedAt: currentTime + samples.length / sampleRate }, [samples.buffer]);
     }
     return true;
   }
@@ -40,6 +42,8 @@ export type RealtimeTranscriptionConfig = {
   defaultModel: string | null;
   allowedModels: string[];
   dynamicKeyterms: boolean;
+  /** Switched on by the API's operator; an API that doesn't mention one has it off. */
+  features: { liveDrawing: boolean; handTrackingWorker: boolean };
 };
 
 export type RealtimeSpeechMetadata = {
@@ -53,8 +57,20 @@ export type RealtimeSpeechTranscriptEvent = {
   provider?: string;
   model?: string;
   confidence?: number;
+  /**
+   * Which stream of this session heard it: 1 for the first, then one more for
+   * each replacement. Turn numbers restart at 0 on every new stream, so a turn
+   * is named by its epoch and turnIndex together.
+   */
+  streamEpoch: number;
   turnIndex?: number;
   providerEvent?: string;
+  /** When the last word of the transcript ended, in the session's clock. Absent when unknown. */
+  lastWordEndedAt?: number;
+  /** When the audio the speech service had processed so far ended, in the same clock. */
+  audioEndedAt?: number;
+  /** On a final, why the turn ended, as the provider gave it. */
+  trigger?: string;
 };
 
 export type RealtimeSpeechProviderEvent = {
@@ -94,13 +110,25 @@ export type RealtimeSpeechCallbacks = {
   /** A replacement stream is ready, and listening resumes. */
   onReconnected?: (metadata: RealtimeSpeechMetadata) => void;
   onListening?: (listening: boolean) => void;
+  /** Sound is reaching Airo, or it went quiet again. */
+  onHearingSound?: (hearing: boolean) => void;
+  /**
+   * The browser is holding the microphone's audio back, so nothing is heard:
+   * some don't start it until the page is clicked, and a phone call takes it.
+   * A click that calls resumeAudio() starts it. False once it runs.
+   */
+  onAudioHeld?: (held: boolean) => void;
+  /** The computer has muted the microphone, so only silence arrives; false once it hasn't. */
+  onInputMuted?: (muted: boolean) => void;
   onInterim?: (transcript: string, event: RealtimeSpeechTranscriptEvent) => void;
   onFinal: (transcript: string, event: RealtimeSpeechTranscriptEvent) => void;
   onProviderStatus?: (event: RealtimeSpeechProviderEvent) => void;
-  onError?: (message: string, code?: string) => void;
+  /** `stillListening`: the service refused one thing, such as a word list, and goes on hearing. */
+  onError?: (message: string, code?: string, detail?: { stillListening: boolean }) => void;
   /**
    * `wakeable` is true when trying again later may work: the session paused
-   * after a quiet stretch, or gave up reconnecting. It is false for a refusal
+   * after a quiet stretch, gave up reconnecting, or lost a microphone that
+   * was working (another may be there now). It is false for a refusal
    * a new session can't fix, such as a used-up daily allowance or a blocked
    * microphone.
    */
@@ -173,6 +201,8 @@ export type RealtimeSpeechSession = {
   updateKeyterms(keyterms: readonly string[]): void;
   stop(): void;
   abort(): void;
+  /** For a click or key press: starts audio the browser held back until one. */
+  resumeAudio(): void;
   isListening(): boolean;
   getMetadata(): RealtimeSpeechMetadata | null;
   readonly requestedModel: string | null;
@@ -212,9 +242,12 @@ export type RealtimeAudioProcessorLike = {
   disconnect(): void;
 };
 
+/** Samples with the moment they end, in seconds of the audio context's own clock. */
+export type TimedPcmChunk = { samples: Float32Array; endedAt: number };
+
 export type RealtimeAudioWorkletNodeLike = RealtimeAudioSourceLike & {
   port: {
-    onmessage: ((event: MessageEvent<Float32Array | ArrayBuffer>) => void) | null;
+    onmessage: ((event: MessageEvent<Float32Array | ArrayBuffer | TimedPcmChunk>) => void) | null;
     close?(): void;
   };
 };
@@ -230,6 +263,7 @@ export type RealtimePcmInputSession = {
 
 export type RealtimeAudioContextLike = {
   readonly sampleRate: number;
+  readonly currentTime?: number;
   readonly destination: unknown;
   readonly state?: string;
   createMediaStreamSource(stream: MediaStream): RealtimeAudioSourceLike;
@@ -243,6 +277,8 @@ export type RealtimeAudioContextLike = {
   ): RealtimeAudioProcessorLike;
   resume?(): Promise<void>;
   close(): Promise<void>;
+  addEventListener?(type: "statechange", listener: () => void): void;
+  removeEventListener?(type: "statechange", listener: () => void): void;
 };
 
 export type RealtimeSpeechDependencies = {
@@ -282,6 +318,10 @@ type ServerMessage = {
   confidence?: number;
   turnIndex?: number;
   providerEvent?: string;
+  /** Positions in the audio this socket has sent since it became ready. */
+  lastWordEndMs?: number;
+  audioEndMs?: number;
+  trigger?: string;
   status?: string;
   message?: string;
   code?: string;
@@ -297,6 +337,12 @@ const WEB_SOCKET_CLOSING = 2;
 // ~8 dropped 80ms frames (~0.6s of audio) marks sustained congestion worth
 // warning the user about, rather than an incidental single-frame drop.
 const DROPPED_FRAME_WARNING_THRESHOLD = 8;
+
+// How much sent audio can still be matched to the time it was captured.
+const SENT_AUDIO_MEMORY_MS = 60_000;
+// The API works positions out from seconds, so one can land a hair past the
+// frame it belongs to; after a held-back silence the next frame is much later.
+const AUDIO_POSITION_TOLERANCE_MS = 1;
 
 // Deepgram Flux (and the Airboard transcription gateway) accept at most 100
 // keyterms per session and reject the whole Configure message if more are sent.
@@ -331,6 +377,16 @@ const FINAL_TRANSCRIPTION_CODES = new Set([
 // run of attempts. A stream that keeps dropping at once gives up instead of
 // paying for a new provider stream every second.
 const HEALTHY_STREAM_MS = 30_000;
+
+const MICROPHONE_FAILED =
+  "Airo couldn't use your microphone. Click the microphone button to try again. You can still type commands.";
+
+/** Audio the browser has not started this long after being asked is being held back. */
+const AUDIO_HELD_AFTER_MS = 1_000;
+/** A microphone the computer has muted for this long is muted on purpose, or stuck. */
+const INPUT_MUTED_AFTER_MS = 1_500;
+/** A socket that takes no sound for this long is dead, whatever the browser says. */
+const STALLED_SOCKET_MS = 4_000;
 
 export function supportsRealtimeSpeech(): boolean {
   if (typeof window === "undefined") {
@@ -406,6 +462,10 @@ export async function fetchRealtimeTranscriptionConfig(
       ? payload.allowedModels.filter((model): model is string => typeof model === "string")
       : [],
     dynamicKeyterms: payload.dynamicKeyterms === true,
+    features: {
+      liveDrawing: payload.features?.liveDrawing === true,
+      handTrackingWorker: payload.features?.handTrackingWorker === true,
+    },
   };
 }
 
@@ -472,7 +532,21 @@ export function createRealtimeSpeechSession(
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   let endReported = false;
   let pendingInput = new Float32Array(0);
+  let lastInputAt = 0;
+  /** When the newest samples in hand were captured. */
+  let lastCapturedAt = 0;
   let inputSampleRate = targetSampleRate;
+  // When each frame's last sample was captured. The gate sends some frames
+  // later than that, but hands back the same objects.
+  const frameCapturedAt = new WeakMap<Float32Array, number>();
+  const sentAudio = createSentAudioTimeline(targetSampleRate);
+  let streamEpoch = 0;
+  let stopWatchingCapture: (() => void) | null = null;
+  let audioHeldTimer: ReturnType<typeof setTimeout> | null = null;
+  let audioHeld = false;
+  /** Since when the socket has taken no more sound. */
+  let stalledSince: number | null = null;
+  let hearingSound = false;
   let audioCaptureStarting = false;
   let audioCaptureLive = false;
   let everReady = false;
@@ -490,11 +564,22 @@ export function createRealtimeSpeechSession(
       : createSpeechGate(typeof options.silenceGate === "object" ? options.silenceGate : {});
   let lastSentKeytermFingerprint: string | null = null;
 
+  const setHearingSound = (hearing: boolean) => {
+    if (hearingSound === hearing) {
+      return;
+    }
+    hearingSound = hearing;
+    callbacks.onHearingSound?.(hearing);
+  };
+
   const setListening = (nextListening: boolean) => {
     if (listening === nextListening) {
       return;
     }
     listening = nextListening;
+    if (!nextListening) {
+      setHearingSound(false);
+    }
     callbacks.onListening?.(nextListening);
   };
 
@@ -512,9 +597,45 @@ export function createRealtimeSpeechSession(
     }
   };
 
+  const clearAudioHeldTimer = () => {
+    if (audioHeldTimer !== null) {
+      clearTimer(audioHeldTimer);
+      audioHeldTimer = null;
+    }
+  };
+
+  const setAudioHeld = (held: boolean) => {
+    clearAudioHeldTimer();
+    if (audioHeld === held) {
+      return;
+    }
+    audioHeld = held;
+    callbacks.onAudioHeld?.(held);
+  };
+
+  /** Asks the browser to play this context, and says so when it won't. */
+  const resumeAudio = (context: RealtimeAudioContextLike) => {
+    void context.resume?.().catch(() => undefined);
+    if (audioHeld || audioHeldTimer !== null || !audioIsHeld(context)) {
+      return;
+    }
+    audioHeldTimer = setTimer(() => {
+      audioHeldTimer = null;
+      if (audioContext === context && audioIsHeld(context)) {
+        setAudioHeld(true);
+      }
+    }, AUDIO_HELD_AFTER_MS);
+  };
+
   const releaseAudio = () => {
     setListening(false);
+    setHearingSound(false);
+    clearAudioHeldTimer();
+    audioHeld = false;
     audioCaptureLive = false;
+    // First, so releasing the microphone doesn't look like losing it.
+    stopWatchingCapture?.();
+    stopWatchingCapture = null;
     pcmInputSession?.stop();
     pcmInputSession = null;
     if (processor) {
@@ -618,6 +739,7 @@ export function createRealtimeSpeechSession(
       reconnectAttempts = 0;
     }
     streamReadyAt = null;
+    stalledSince = null;
     if (reconnectAttempts >= maxReconnectAttempts) {
       return false;
     }
@@ -677,8 +799,8 @@ export function createRealtimeSpeechSession(
       lastCause === "busy"
         ? "Airo's voice is busy right now. Try again in a minute; typed commands still work."
         : everReady
-          ? "Airo's voice connection dropped and couldn't reconnect. Hold an open palm, click the board, or reload it to try again; typed commands still work."
-          : "Could not connect to the realtime transcription service.",
+          ? "Airo can't hear you: its voice connection dropped. Airboard keeps trying to bring it back; typed commands still work."
+          : "Airo's voice couldn't connect. Airboard keeps trying; typed commands still work.",
       code ?? "TRANSCRIPTION_RECONNECT_FAILED",
     );
   };
@@ -732,6 +854,13 @@ export function createRealtimeSpeechSession(
     // When a provider or network falls behind, stale audio is worse than a
     // dropped frame for interactive commands. Keep the latency queue bounded.
     if (socket.bufferedAmount >= maxBufferedBytes) {
+      // Nothing has got through for a while: the network died without closing
+      // the connection, which the browser can take minutes to notice.
+      stalledSince ??= now();
+      if (options.reconnect && now() - stalledSince >= STALLED_SOCKET_MS) {
+        if (!scheduleReconnect("dropped")) giveUp();
+        return;
+      }
       consecutiveDroppedFrames += 1;
       // Warn once per congestion episode after ~0.6s of sustained dropping.
       if (consecutiveDroppedFrames >= DROPPED_FRAME_WARNING_THRESHOLD && !dropWarningActive) {
@@ -740,11 +869,16 @@ export function createRealtimeSpeechSession(
       }
       return;
     }
+    stalledSince = null;
     consecutiveDroppedFrames = 0;
     dropWarningActive = false;
     const pcmFrame = encodePcm16Frame(inputFrame, inputSampleRate, targetSampleRate);
     if (pcmFrame.byteLength > 0) {
       socket.send(pcmFrame);
+      sentAudio.add(
+        pcmFrame.byteLength / Int16Array.BYTES_PER_ELEMENT,
+        frameCapturedAt.get(inputFrame) ?? now(),
+      );
     }
   };
 
@@ -753,15 +887,20 @@ export function createRealtimeSpeechSession(
       sendPcmFrame(frame);
       return;
     }
-    for (const gated of speechGate.push(frame)) {
+    const gatedFrames = speechGate.push(frame);
+    setHearingSound(speechGate.isOpen());
+    for (const gated of gatedFrames) {
       sendPcmFrame(gated);
     }
   };
 
-  const ingestAudio = (input: Float32Array) => {
+  /** `ageMs`: how long ago the last of these samples was captured. */
+  const ingestAudio = (input: Float32Array, ageMs = 0) => {
     if (!listening || input.length === 0) {
       return;
     }
+    lastInputAt = now();
+    lastCapturedAt = lastInputAt - ageMs;
     const combined = new Float32Array(pendingInput.length + input.length);
     combined.set(pendingInput);
     combined.set(input, pendingInput.length);
@@ -774,6 +913,8 @@ export function createRealtimeSpeechSession(
     while (pendingInput.length >= inputFrameSamples) {
       const frame = pendingInput.slice(0, inputFrameSamples);
       pendingInput = pendingInput.slice(inputFrameSamples);
+      // What is left over was captured after this frame.
+      frameCapturedAt.set(frame, lastCapturedAt - (pendingInput.length * 1_000) / inputSampleRate);
       sendGatedFrame(frame);
     }
   };
@@ -788,8 +929,101 @@ export function createRealtimeSpeechSession(
     );
     const paddedFrame = new Float32Array(inputFrameSamples);
     paddedFrame.set(pendingInput.slice(0, inputFrameSamples));
+    // The padding stands for time after the last sample.
+    const paddingSamples = Math.max(0, inputFrameSamples - pendingInput.length);
+    frameCapturedAt.set(paddedFrame, lastCapturedAt + (paddingSamples * 1_000) / inputSampleRate);
     pendingInput = new Float32Array(0);
     sendGatedFrame(paddedFrame);
+  };
+
+  let audioStarted: (() => void) | null = null;
+
+  /** Reports a microphone the computer mutes, once it has been so for a moment: switching devices mutes briefly. */
+  const watchInputMute = (tracks: MediaStreamTrack[]) => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let told = false;
+    const check = () => {
+      if (state === "ended" || state === "stopping") return;
+      if (timer !== null) clearTimer(timer);
+      timer = null;
+      if (!tracks.some((track) => track.muted === true)) {
+        if (told) callbacks.onInputMuted?.(false);
+        told = false;
+      } else if (!told) {
+        timer = setTimer(() => {
+          timer = null;
+          told = true;
+          setHearingSound(false);
+          callbacks.onInputMuted?.(true);
+        }, INPUT_MUTED_AFTER_MS);
+      }
+    };
+    for (const track of tracks) {
+      track.addEventListener?.("mute", check);
+      track.addEventListener?.("unmute", check);
+    }
+    check();
+    return () => {
+      if (timer !== null) clearTimer(timer);
+      timer = null;
+      for (const track of tracks) {
+        track.removeEventListener?.("mute", check);
+        track.removeEventListener?.("unmute", check);
+      }
+    };
+  };
+
+  // Without this, an unplugged microphone or audio the browser shut down just
+  // goes quiet, and the page keeps saying it is listening.
+  const watchCapture = (context: RealtimeAudioContextLike, capture: MediaStream) => {
+    const lost = (message: string) => {
+      if (state === "ended" || state === "stopping") {
+        return;
+      }
+      endWakeable = true;
+      fail(message, "MICROPHONE_UNAVAILABLE");
+    };
+    const onTrackEnded = () =>
+      lost(
+        "Airo can't hear you: the microphone was disconnected or turned off. Check it, then hold an open palm, click the board, or reload it to try again; typed commands still work.",
+      );
+    const onContextStateChange = () => {
+      if (state === "ended" || state === "stopping") {
+        return;
+      }
+      if (context.state === "closed") {
+        lost(
+          "Airo can't hear you: the browser stopped the microphone audio. Hold an open palm, click the board, or reload it to try again; typed commands still work.",
+        );
+      } else if (audioIsHeld(context)) {
+        // During a phone call the browser can refuse; the next state change
+        // tries again.
+        setHearingSound(false);
+        resumeAudio(context);
+      } else {
+        setAudioHeld(false);
+        audioStarted?.();
+      }
+    };
+    const tracks = capture.getTracks();
+    for (const track of tracks) {
+      track.addEventListener?.("ended", onTrackEnded);
+    }
+    context.addEventListener?.("statechange", onContextStateChange);
+    const stopWatchingInputMute = watchInputMute(tracks);
+    stopWatchingCapture = () => {
+      stopWatchingInputMute();
+      for (const track of tracks) {
+        track.removeEventListener?.("ended", onTrackEnded);
+      }
+      context.removeEventListener?.("statechange", onContextStateChange);
+    };
+    // Either can have changed before anyone was watching.
+    if (tracks.some((track) => track.readyState === "ended")) {
+      onTrackEnded();
+    } else {
+      onContextStateChange();
+    }
   };
 
   // Listening starts now, or once a replacement stream is ready if the
@@ -810,14 +1044,14 @@ export function createRealtimeSpeechSession(
     try {
       if (startPcmInput) {
         if (!pcmInputSession) {
-          fail("PCM microphone capture was not prepared before transcription started.", "MICROPHONE_UNAVAILABLE");
+          fail(MICROPHONE_FAILED, "MICROPHONE_UNAVAILABLE");
           return;
         }
         markCaptureLive();
         return;
       }
       if (!audioContext || !stream) {
-        fail("Microphone capture was not prepared before transcription started.", "MICROPHONE_UNAVAILABLE");
+        fail(MICROPHONE_FAILED, "MICROPHONE_UNAVAILABLE");
         return;
       }
 
@@ -842,14 +1076,15 @@ export function createRealtimeSpeechSession(
           }
           workletNode = createAudioWorkletNode(audioContext, AUDIO_WORKLET_PROCESSOR_NAME);
           workletNode.port.onmessage = (event) => {
-            const input =
-              event.data instanceof Float32Array
-                ? event.data
-                : event.data instanceof ArrayBuffer
-                  ? new Float32Array(event.data)
-                  : null;
-            if (input) {
-              ingestAudio(input);
+            const { data } = event;
+            if (data instanceof Float32Array) {
+              ingestAudio(data);
+            } else if (data instanceof ArrayBuffer) {
+              ingestAudio(new Float32Array(data));
+            } else if (data?.samples instanceof Float32Array) {
+              // A busy page reads its audio late: go by the audio clock.
+              const ageMs = ((audioContext?.currentTime ?? data.endedAt) - data.endedAt) * 1_000;
+              ingestAudio(data.samples, ageMs > 0 ? ageMs : 0);
             }
           };
           source.connect(workletNode);
@@ -918,6 +1153,9 @@ export function createRealtimeSpeechSession(
           sampleRate: message.sampleRate,
         };
         streamReadyAt = now();
+        // The API counts turns and audio from zero on each stream.
+        streamEpoch += 1;
+        sentAudio.reset();
         if (everReady) {
           // A replacement stream: the microphone is still open, so listening
           // resumes at once.
@@ -951,7 +1189,7 @@ export function createRealtimeSpeechSession(
           return;
         }
         lastSpeechAt = now();
-        const transcriptEvent = toTranscriptEvent(message, transcript);
+        const transcriptEvent = toTranscriptEvent(message, transcript, streamEpoch, sentAudio);
         callbacks.onInterim?.(transcript, transcriptEvent);
         return;
       }
@@ -961,7 +1199,7 @@ export function createRealtimeSpeechSession(
           return;
         }
         lastSpeechAt = now();
-        const transcriptEvent = toTranscriptEvent(message, transcript);
+        const transcriptEvent = toTranscriptEvent(message, transcript, streamEpoch, sentAudio);
         callbacks.onFinal(transcript, transcriptEvent);
         return;
       }
@@ -987,7 +1225,7 @@ export function createRealtimeSpeechSession(
           cleanOptionalString(message.message) ?? "Realtime transcription failed.";
         const errorCode = cleanOptionalString(message.code) ?? undefined;
         if (message.fatal === false) {
-          callbacks.onError?.(errorMessage, errorCode);
+          callbacks.onError?.(errorMessage, errorCode, { stillListening: true });
           return;
         }
         handleFailure(errorMessage, errorCode, recoverableCause(errorCode));
@@ -1046,7 +1284,12 @@ export function createRealtimeSpeechSession(
     if (!opening()) {
       return;
     }
-    const accessToken = options.getAccessToken?.() ?? options.accessToken;
+    const accessToken = options.getAccessToken ? options.getAccessToken() : options.accessToken;
+    // Signed out since: never carry on under the old sign-in, or without one.
+    if (options.accessToken && !accessToken && !options.url) {
+      fail("Airo's voice stopped, because you're signed out. Typed commands still work.", "AUTH_REQUIRED");
+      return;
+    }
     if (options.url || !accessToken) {
       connectSocket(url);
       return;
@@ -1064,7 +1307,7 @@ export function createRealtimeSpeechSession(
         }
         const code = error instanceof TranscriptionTicketError ? error.code : "AUTHORIZATION_UNAVAILABLE";
         handleFailure(
-          describeTranscriptionCloseRefusal(code) ?? "Could not connect to the realtime transcription service.",
+          describeTranscriptionCloseRefusal(code) ?? "Airo's voice couldn't connect. Typed commands still work.",
           code,
           recoverableCause(code),
         );
@@ -1089,7 +1332,7 @@ export function createRealtimeSpeechSession(
         if (socket !== current || options.reconnect) {
           return;
         }
-        fail("Could not connect to the realtime transcription service.", "WEBSOCKET_ERROR");
+        fail("Airo's voice couldn't connect. Typed commands still work.", "WEBSOCKET_ERROR");
       });
       current.addEventListener("close", (event) => {
         if (socket !== current || state === "ended") {
@@ -1114,7 +1357,7 @@ export function createRealtimeSpeechSession(
         reportEnd("closed");
       });
     } catch (error) {
-      fail(describeRealtimeSpeechError(error), "WEBSOCKET_UNAVAILABLE");
+      fail("Airo's voice couldn't connect. Typed commands still work.", "WEBSOCKET_UNAVAILABLE");
     }
   };
 
@@ -1129,11 +1372,11 @@ export function createRealtimeSpeechSession(
             inputSampleRate = sampleRate;
             ingestAudio(samples);
           },
-          onEnded: (reason) => {
+          onEnded: () => {
             if (state === "ended" || state === "stopping") {
               return;
             }
-            fail(`The PCM microphone source stopped: ${reason}.`, "MICROPHONE_UNAVAILABLE");
+            fail(MICROPHONE_FAILED, "MICROPHONE_UNAVAILABLE");
           },
         });
         if (state !== "starting") {
@@ -1147,9 +1390,13 @@ export function createRealtimeSpeechSession(
       // Construct/resume the context synchronously from the caller's click so
       // browsers preserve user activation. Do not start a paid provider stream
       // until microphone permission succeeds.
-      audioContext = createAudioContext!();
-      const resumePromise =
-        audioContext.state === "suspended" ? audioContext.resume?.() : undefined;
+      const context = createAudioContext!();
+      audioContext = context;
+      if (audioIsHeld(context)) {
+        // Never awaited: on a page nobody has clicked yet, as when a board is
+        // opened from a link, this promise doesn't settle.
+        void context.resume?.().catch(() => undefined);
+      }
       const nextStream = await getUserMedia!({
         audio: {
           channelCount: 1,
@@ -1159,7 +1406,6 @@ export function createRealtimeSpeechSession(
         },
         video: false,
       });
-      await resumePromise;
       if (state !== "starting") {
         for (const track of nextStream.getTracks()) {
           track.stop();
@@ -1168,6 +1414,14 @@ export function createRealtimeSpeechSession(
         return;
       }
       stream = nextStream;
+      // With the microphone open, browsers start audio without a click, so
+      // this asks again. No paid stream opens until audio really runs.
+      const started = new Promise<void>((resolve) => {
+        audioStarted = resolve;
+      });
+      watchCapture(context, nextStream);
+      await started;
+      audioStarted = null;
       openSocket();
     } catch (error) {
       fail(describeRealtimeSpeechError(error), "MICROPHONE_UNAVAILABLE");
@@ -1227,11 +1481,21 @@ export function createRealtimeSpeechSession(
       reportEnd("aborted");
       closeSocket("transcription aborted");
     },
+    resumeAudio() {
+      if (audioContext && audioIsHeld(audioContext)) {
+        void audioContext.resume?.().catch(() => undefined);
+      }
+    },
     isListening: () => listening,
     getMetadata: () => metadata,
     requestedModel,
     url,
   };
+}
+
+/** The browser is holding this audio back: it starts, or starts again, on resume(). */
+function audioIsHeld(context: RealtimeAudioContextLike): boolean {
+  return context.state === "suspended" || context.state === "interrupted";
 }
 
 export type SpeechGate = {
@@ -1384,12 +1648,62 @@ function getWebkitAudioContext(
   return (target as Window & { webkitAudioContext?: new () => AudioContext }).webkitAudioContext;
 }
 
+type SentAudioTimeline = {
+  /** Notes a frame sent; `capturedAt` is when its last sample was captured. */
+  add(samples: number, capturedAt: number): void;
+  /** When the audio at a position in the sent audio was captured, if that is still known. */
+  timeAt(positionMs: unknown): number | null;
+  reset(): void;
+};
+
+/**
+ * Turns a position in the audio sent on one stream back into a time. The two
+ * differ because silence is held back and frames can be dropped, so each frame
+ * sent keeps its own capture time.
+ */
+function createSentAudioTimeline(sampleRate: number): SentAudioTimeline {
+  let samplesSent = 0;
+  let frames: { startMs: number; endMs: number; capturedAt: number }[] = [];
+  return {
+    add(samples, capturedAt) {
+      const startMs = (samplesSent * 1_000) / sampleRate;
+      samplesSent += samples;
+      const endMs = (samplesSent * 1_000) / sampleRate;
+      frames.push({ startMs, endMs, capturedAt });
+      while (frames[0]!.endMs <= endMs - SENT_AUDIO_MEMORY_MS) {
+        frames.shift();
+      }
+    },
+    timeAt(positionMs) {
+      const newest = frames.at(-1);
+      if (
+        typeof positionMs !== "number" ||
+        !newest ||
+        !(positionMs >= frames[0]!.startMs && positionMs <= newest.endMs + AUDIO_POSITION_TOLERANCE_MS)
+      ) {
+        return null;
+      }
+      const frame = frames.find(({ endMs }) => positionMs <= endMs + AUDIO_POSITION_TOLERANCE_MS)!;
+      return frame.capturedAt - Math.max(0, frame.endMs - positionMs);
+    },
+    reset() {
+      samplesSent = 0;
+      frames = [];
+    },
+  };
+}
+
 function toTranscriptEvent(
   message: ServerMessage,
   transcript: string,
+  streamEpoch: number,
+  sentAudio: SentAudioTimeline,
 ): RealtimeSpeechTranscriptEvent {
+  const lastWordEndedAt = sentAudio.timeAt(message.lastWordEndMs);
+  const audioEndedAt = sentAudio.timeAt(message.audioEndMs);
   return {
     transcript,
+    streamEpoch,
     ...(cleanOptionalString(message.provider) ? { provider: message.provider!.trim() } : {}),
     ...(cleanOptionalString(message.model) ? { model: message.model!.trim() } : {}),
     ...(typeof message.confidence === "number" ? { confidence: message.confidence } : {}),
@@ -1397,6 +1711,9 @@ function toTranscriptEvent(
     ...(cleanOptionalString(message.providerEvent)
       ? { providerEvent: message.providerEvent!.trim() }
       : {}),
+    ...(lastWordEndedAt !== null ? { lastWordEndedAt } : {}),
+    ...(audioEndedAt !== null ? { audioEndedAt } : {}),
+    ...(cleanOptionalString(message.trigger) ? { trigger: message.trigger!.trim() } : {}),
   };
 }
 
@@ -1485,8 +1802,10 @@ function describeRealtimeSpeechError(error: unknown): string {
   ) {
     return blockedMediaHelp("microphone", typeof navigator === "undefined" ? "" : navigator.userAgent);
   }
-  if (error instanceof Error && error.message) {
-    return error.message;
+  const name = (error as { name?: unknown } | null)?.name;
+  if (name === "NotFoundError") return NO_MICROPHONE_MESSAGE;
+  if (name === "NotReadableError") {
+    return "Airo can't hear you: another app may be using the microphone. Close it, then click the microphone button to try again. You can still type commands.";
   }
-  return "Realtime transcription could not start.";
+  return MICROPHONE_FAILED;
 }

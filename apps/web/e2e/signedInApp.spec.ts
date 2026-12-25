@@ -2,7 +2,8 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
-import { signIn } from "./support/signedInApi";
+import type { AirboardTestWindow } from "./support/testHooks";
+import { renewSignIn, signIn } from "./support/signedInApi";
 
 // A board built by the production diagram commands: Shopper → Checkout API → Orders DB.
 const checkoutFlow = JSON.parse(readFileSync(resolve(import.meta.dirname, "fixtures/shared-board.json"), "utf8")) as {
@@ -19,8 +20,7 @@ test.beforeEach(async ({ page, context }) => {
 
 function boardLabels(page: Page) {
   return page.evaluate(() =>
-    (window as never as { __airboardTestHooks?: { getBoardSummary(): { labels: string[] } } })
-      .__airboardTestHooks?.getBoardSummary().labels ?? [],
+    (window as unknown as Partial<AirboardTestWindow>).__airboardTestHooks?.getBoardSummary().labels ?? [],
   );
 }
 
@@ -76,12 +76,11 @@ test("a command that changes the diagram in one batch, and its undo, are saved",
   const savedLedger = () => {
     const state = api.saves.at(-1)?.state as {
       elements?: Record<string, { status: string }>;
-      strokes?: Record<string, { status: string }>;
     } | undefined;
-    const items = [...Object.values(state?.elements ?? {}), ...Object.values(state?.strokes ?? {})];
+    const items = Object.values(state?.elements ?? {});
     const ledger = items.filter((item) => JSON.stringify(item).includes('"Ledger"'));
     if (!ledger.length) return null;
-    return ledger.some((item) => item.status === "active" || item.status === "committed") ? "on the board" : "removed";
+    return ledger.some((item) => item.status === "active") ? "on the board" : "removed";
   };
 
   // Stand in for the Airo model, so the command takes the same path a real
@@ -129,6 +128,123 @@ test("a command that changes the diagram in one batch, and its undo, are saved",
   await page.locator("canvas.board-canvas").focus();
   await page.keyboard.press(process.platform === "darwin" ? "Meta+z" : "Control+z");
   await expect.poll(savedLedger, { timeout: 10_000 }).toBe("removed");
+});
+
+async function typeCommand(page: Page, command: string) {
+  const box = page.getByPlaceholder(/Type only when/);
+  await box.fill(command);
+  await box.press("Enter");
+}
+
+test("a new board stays one board when the sign-in renews, and when it is reopened", async ({ page }) => {
+  const api = await signIn(page);
+  await page.goto("/app");
+  await page.getByRole("link", { name: "Create Airboard" }).click();
+  await expect(page.getByTestId("share-board")).toBeVisible({ timeout: 30_000 });
+  await expect(page).toHaveURL(/\/app\/boards\/[0-9a-f-]{36}/);
+  expect(api.boards.size).toBe(1);
+  const [boardId] = [...api.boards.keys()] as [string];
+  await typeCommand(page, "add a database called Orders");
+  await expect.poll(() => boardLabels(page)).toEqual(["Orders"]);
+
+  for (const label of ["Payments", "Events"]) {
+    await renewSignIn(page);
+    await typeCommand(page, `add an API called ${label}`);
+    await expect.poll(() => boardLabels(page)).toContain(label);
+  }
+  await expect.poll(() => JSON.stringify(api.saves.at(-1)?.state)).toContain("Events");
+  expect(new Set(api.saves.map((save) => save.boardId))).toEqual(new Set([boardId]));
+  expect(api.boards.size).toBe(1);
+
+  // Leaving and pressing the browser's Back button returns to that board. The
+  // page behind the address is still the one that makes new boards.
+  await page.getByRole("link", { name: "Back to boards" }).click();
+  await expect(page.getByRole("heading", { level: 1, name: "Airboards" })).toBeVisible({ timeout: 30_000 });
+  await page.goBack();
+  await expect.poll(() => boardLabels(page), { timeout: 30_000 }).toEqual(expect.arrayContaining(["Orders", "Payments", "Events"]));
+  expect(api.boards.size).toBe(1);
+
+  // Asking for another board still makes one.
+  await page.goto("/app");
+  await page.getByRole("link", { name: "Create Airboard" }).click();
+  await expect.poll(() => api.boards.size, { timeout: 30_000 }).toBe(2);
+});
+
+test("an open board survives a sign-in renewal while the database is failing", async ({ page }) => {
+  const api = await signIn(page, { boards: [{ title: checkoutFlow.title, state: checkoutFlow.state }] });
+  await openSavedBoard(page, api.boardId(checkoutFlow.title));
+  api.boardLoadsFail = true;
+  await renewSignIn(page);
+  await typeCommand(page, "add a queue called Emails");
+  await expect.poll(() => boardLabels(page)).toEqual(expect.arrayContaining(["Shopper", "Emails"]));
+  await expect(page.getByTestId("share-board")).toBeVisible();
+  await expect.poll(() => JSON.stringify(api.saves.at(-1)?.state)).toContain("Emails");
+});
+
+test("someone who can only view keeps the board they are reading when the sign-in renews", async ({ page }) => {
+  const api = await signIn(page, { workspace: "team", role: "viewer", boards: [{ title: checkoutFlow.title, state: checkoutFlow.state }] });
+  await page.goto(`/app/boards/${api.boardId(checkoutFlow.title)}`);
+  await expect(page.getByRole("heading", { level: 1, name: checkoutFlow.title })).toBeVisible({ timeout: 30_000 });
+  api.boardLoadsFail = true;
+  await renewSignIn(page);
+  await page.waitForTimeout(500);
+  await expect(page.getByRole("heading", { level: 1, name: checkoutFlow.title })).toBeVisible();
+});
+
+test("changes waiting to be saved again are saved when the person goes back to their boards", async ({ page }) => {
+  const api = await signIn(page, { boards: [{ title: checkoutFlow.title, state: checkoutFlow.state }] });
+  await openSavedBoard(page, api.boardId(checkoutFlow.title));
+  api.boardSaves = "fail";
+  await typeCommand(page, "add a queue called Emails");
+  await expect(page.getByText(/keep this tab open/)).toBeVisible({ timeout: 15_000 });
+  api.boardSaves = "work";
+  await page.getByRole("link", { name: "Back to boards" }).click();
+  await expect.poll(() => JSON.stringify(api.saves.at(-1)?.state ?? null)).toContain("Emails");
+});
+
+test("a save whose answer is lost isn't taken for somebody else's change", async ({ page }) => {
+  const api = await signIn(page, { boards: [{ title: checkoutFlow.title, state: checkoutFlow.state }] });
+  await openSavedBoard(page, api.boardId(checkoutFlow.title));
+  api.boardSaves = "lose the answer";
+  await typeCommand(page, "add a queue called Emails");
+  await expect.poll(() => JSON.stringify(api.saves.at(-1)?.state ?? null)).toContain("Emails");
+  // Still cut off: this save doesn't arrive at all.
+  api.boardSaves = "fail";
+  await typeCommand(page, "add a server called Mail");
+  await expect(page.getByText(/keep this tab open/)).toBeVisible({ timeout: 15_000 });
+  await page.waitForTimeout(1_500);
+  api.boardSaves = "work";
+  await typeCommand(page, "add a user called Ana");
+  await expect.poll(() => boardLabels(page)).toContain("Ana");
+  await expect.poll(() => JSON.stringify(api.saves.at(-1)?.state ?? null), { timeout: 30_000 }).toContain("Ana");
+  await expect(page.getByText(/changed in another tab/)).toHaveCount(0);
+});
+
+test("words typed to Airo can be read, and colour buttons fit the shape toolbar", async ({ page }) => {
+  const api = await signIn(page, { boards: [{ title: checkoutFlow.title, state: checkoutFlow.state }] });
+  await openSavedBoard(page, api.boardId(checkoutFlow.title));
+  const box = page.getByPlaceholder(/Type only when/);
+  await box.click();
+  await page.keyboard.type("add a database called Orders");
+  // White words on the panel's own dark background, not on a white field.
+  await expect(box).toHaveCSS("color", "rgb(255, 255, 255)");
+  await expect(box).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+
+  await box.fill("");
+  await page.locator("canvas.board-canvas").focus();
+  await page.keyboard.press("Tab");
+  const toolbar = page.locator(".scene-context-toolbar");
+  for (const step of ["compact", "every option"]) {
+    if (step === "every option") await toolbar.getByRole("button", { name: /^More/ }).click();
+    const hanging = await toolbar.evaluate((bar) => {
+      const { top, bottom } = bar.getBoundingClientRect();
+      return [...bar.querySelectorAll("input, select")]
+        .filter((field) => field.getBoundingClientRect().bottom > bottom || field.getBoundingClientRect().top < top)
+        .map((field) => field.getAttribute("aria-label"));
+    });
+    expect(hanging, step).toEqual([]);
+    expect(await toolbar.locator('input[type="color"]').count(), step).toBeGreaterThan(0);
+  }
 });
 
 test("a save that loses to another tab asks which version to keep", async ({ page }) => {

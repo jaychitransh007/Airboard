@@ -7,6 +7,9 @@ const nextConfig = {
   // `next build` used to replace `.next` while `next dev` was serving it,
   // leaving open pages with stale MediaPipe chunk URLs.
   distDir: process.env.NODE_ENV === "production" ? ".next-production" : ".next",
+  // Next's development button would sit on top of the board's Undo button, and
+  // the board has a control in every other corner too. Errors still show.
+  devIndicators: false,
   transpilePackages: [
     "@airboard/core",
     "@airboard/drawing-engine",

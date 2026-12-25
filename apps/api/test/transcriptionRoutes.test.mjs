@@ -264,6 +264,40 @@ test("repeated provider failures make later starts fail fast", { timeout: 5_000 
   assert.equal(opens, 3, "the provider is not dialled while the breaker is open");
 });
 
+test("a new start recovers once the provider is back and the cooldown has passed", { timeout: 5_000 }, async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  let down = true;
+  let opens = 0;
+  const provider = {
+    id: "fake",
+    async open(options, onEvent) {
+      opens += 1;
+      if (down) throw new Error("Deepgram unreachable");
+      return fakeProvider.open(options, onEvent);
+    },
+  };
+  const url = await startServer(t, { auth: fakeAuth({ entitledOrganizations: ["org-a"] }), provider });
+  const refusedStart = async () => {
+    const client = connect(url, "a");
+    client.start();
+    const error = await client.nextMessage("transcription.error");
+    client.socket.close();
+    return error.message;
+  };
+  for (let attempt = 0; attempt < 3; attempt += 1) await refusedStart();
+  down = false;
+  t.mock.timers.tick(29_000);
+  assert.match(await refusedStart(), /Try again shortly/);
+  assert.equal(opens, 3);
+
+  t.mock.timers.tick(2_000);
+  const client = connect(url, "a");
+  client.start();
+  await client.nextMessage("transcription.ready");
+  assert.equal(opens, 4);
+  client.socket.close();
+});
+
 test("an admin who turns voice off stops new voice tickets for the whole organization", { timeout: 5_000 }, async (t) => {
   const url = await startServer(t, {
     auth: fakeAuth({ entitledOrganizations: ["org-quiet", "org-loud"], voiceOffOrganizations: ["org-quiet"] }),
@@ -280,7 +314,7 @@ test("an admin who turns voice off stops new voice tickets for the whole organiz
 
 // A provider whose every stream ("leg") is recorded: the audio it was sent,
 // whether it was dropped, and a way to make it speak.
-function recordingProvider({ failOpen = () => false } = {}) {
+function recordingProvider({ failOpen = () => false, dropFrame = () => false, whenOpened = async () => {} } = {}) {
   const legs = [];
   return {
     legs,
@@ -291,16 +325,20 @@ function recordingProvider({ failOpen = () => false } = {}) {
         const leg = {
           options,
           frames: [],
+          replayed: 0,
           keepAlives: 0,
           aborted: false,
           stopped: false,
           emit: onEvent,
         };
         legs.push(leg);
+        await whenOpened(legs.length);
         const stopped = () => onEvent({ type: "status", status: "stopped" });
         return {
-          sendAudio(frame) {
+          sendAudio(frame, options) {
+            if (dropFrame(frame)) return false;
             leg.frames.push(Buffer.from(frame));
+            if (options?.replay) leg.replayed += 1;
           },
           updateKeyterms() {},
           keepAlive() {
@@ -379,6 +417,224 @@ test("a stream nearing its time limit hands over to a replacement on the same so
   // The browser saw one unbroken stream.
   assert.equal(client.messages.some((message) => message.type === "transcription.error" || message.type === "transcription.stopped"), false);
   assert.equal(client.messages.filter((message) => message.type === "transcription.ready").length, 0);
+  client.socket.close();
+});
+
+test("a turn re-heard by a replacement keeps its number, so the browser sees it finish", { timeout: 5_000 }, async (t) => {
+  const { legs, provider } = recordingProvider();
+  const url = await startServer(t, {
+    auth: fakeAuth({ entitledOrganizations: ["org-a"] }),
+    provider,
+    transcription: { maxSessionMs: 400 },
+  });
+  const client = connect(url, "a");
+  client.start();
+  await client.nextMessage("transcription.ready");
+  client.socket.send(pcm(1));
+  await until(() => legs[0].frames.some((frame) => frame[0] === 1), "the first turn");
+  legs[0].emit({ type: "final", transcript: "Airo add a user", turnIndex: 0 });
+  const talking = setInterval(() => client.socket.send(pcm(2)), 40);
+  t.after(() => clearInterval(talking));
+  await until(() => legs[0].frames.some((frame) => frame[0] === 2), "the second turn");
+  legs[0].emit({ type: "partial", transcript: "Airo add a data", turnIndex: 1 });
+  assert.equal((await client.nextMessage("transcription.partial")).turnIndex, 1);
+  await until(() => legs.length === 2 && legs[0].aborted, "the handover");
+
+  // The replacement hears turn 1 again from its start, as its own turn 0.
+  legs[1].emit({ type: "partial", transcript: "Airo add", turnIndex: 0 });
+  assert.equal((await client.nextMessage("transcription.partial")).turnIndex, 1);
+
+  // Replaced once more before the turn ends: still the same turn.
+  await until(() => legs.length === 3 && legs[1].aborted, "the second handover");
+  clearInterval(talking);
+  legs[2].emit({ type: "final", transcript: "Airo add a database", turnIndex: 0 });
+  assert.equal((await client.nextMessage("transcription.final")).turnIndex, 0, "the first turn's final");
+  assert.equal((await client.nextMessage("transcription.final")).turnIndex, 1);
+  legs[2].emit({ type: "partial", transcript: "Airo", turnIndex: 1 });
+  assert.equal((await client.nextMessage("transcription.partial")).turnIndex, 2);
+  client.socket.close();
+});
+
+test("a turn cut off by a silence keeps its number to itself when the stream reopens", { timeout: 5_000 }, async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const { legs, provider } = recordingProvider();
+  const url = await startServer(t, { auth: fakeAuth({ entitledOrganizations: ["org-a"] }), provider });
+  const client = connect(url, "a");
+  client.start();
+  await client.nextMessage("transcription.ready");
+  client.socket.send(pcm(1));
+  await until(() => legs[0].frames.some((frame) => frame[0] === 1), "audio");
+  legs[0].emit({ type: "partial", transcript: "Airo add", turnIndex: 0 });
+  t.mock.timers.tick(5_000);
+  legs[0].emit({ type: "status", status: "stopped" });
+  client.socket.send(pcm(2));
+  await until(() => legs.length === 2 && legs[1].frames.length === 1, "the reopened stream");
+  // None of turn 0 was replayed, so this is another turn.
+  legs[1].emit({ type: "partial", transcript: "Airo undo", turnIndex: 0 });
+  const numbers = [];
+  for (let index = 0; index < 2; index += 1) numbers.push((await client.nextMessage("transcription.partial")).turnIndex);
+  assert.deepEqual(numbers, [0, 1]);
+  client.socket.close();
+});
+
+test("speech after a pause is a new turn even if the last one never got its final", { timeout: 5_000 }, async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const { legs, provider } = recordingProvider();
+  const url = await startServer(t, {
+    auth: fakeAuth({ entitledOrganizations: ["org-a"] }),
+    provider,
+    transcription: { maxSessionMs: 400 },
+  });
+  const client = connect(url, "a");
+  client.start();
+  await client.nextMessage("transcription.ready");
+  client.socket.send(pcm(1));
+  await until(() => legs[0].frames.some((frame) => frame[0] === 1), "the first turn");
+  legs[0].emit({ type: "partial", transcript: "Airo add", turnIndex: 0 });
+  assert.equal((await client.nextMessage("transcription.partial")).turnIndex, 0);
+  t.mock.timers.tick(2_000);
+  client.socket.send(pcm(2));
+  await until(() => legs.length === 2 && legs[0].aborted, "the handover");
+  assert.ok(legs[1].frames.every((frame) => frame[0] === 2), "only what followed the pause is replayed");
+  legs[1].emit({ type: "partial", transcript: "Airo undo", turnIndex: 0 });
+  assert.equal((await client.nextMessage("transcription.partial")).turnIndex, 1);
+  client.socket.close();
+});
+
+test("audio held while a stream opens is sent as replay, and live audio is not", { timeout: 5_000 }, async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  let letOpen = () => {};
+  const { legs, provider } = recordingProvider({
+    whenOpened: (count) => (count === 2 ? new Promise((resolve) => { letOpen = resolve; }) : undefined),
+  });
+  const url = await startServer(t, { auth: fakeAuth({ entitledOrganizations: ["org-a"] }), provider });
+  const client = connect(url, "a");
+  client.start();
+  await client.nextMessage("transcription.ready");
+  t.mock.timers.tick(5_000);
+  legs[0].emit({ type: "status", status: "stopped" });
+
+  // Speech returns; the reopened stream takes a while.
+  for (let frame = 0; frame < 20; frame += 1) client.socket.send(pcm(7));
+  await until(() => legs.length === 2, "the reopening");
+  await delay(30);
+  letOpen();
+  await until(() => legs[1].frames.length === 20, "the held audio");
+  assert.equal(legs[1].replayed, 20);
+  client.socket.send(pcm(8));
+  await until(() => legs[1].frames.length === 21, "live audio");
+  assert.equal(legs[1].replayed, 20);
+  client.socket.close();
+});
+
+test("the browser is told where the last word ended, in audio it sent", { timeout: 5_000 }, async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const { legs, provider } = recordingProvider({ dropFrame: (frame) => frame[0] === 9 });
+  const url = await startServer(t, { auth: fakeAuth({ entitledOrganizations: ["org-a"] }), provider });
+  const client = connect(url, "a");
+  client.start();
+  await client.nextMessage("transcription.ready");
+  const positions = async (leg, event) => {
+    leg.emit({ type: "partial", transcript: "Airo", turnIndex: 0, ...event });
+    const { lastWordEndMs, audioEndMs } = await client.nextMessage("transcription.partial");
+    return { lastWordEndMs, audioEndMs };
+  };
+  const heard = async (leg, count) => until(() => leg.frames.length === count, `${count} frames`);
+
+  // Each frame is 80 ms. The stream began with 100 ms of silence of our own.
+  client.socket.send(pcm(1));
+  client.socket.send(pcm(1));
+  await heard(legs[0], 3);
+  assert.deepEqual(await positions(legs[0], { lastWordEndMs: 200, audioEndMs: 260 }), { lastWordEndMs: 100, audioEndMs: 160 });
+  // Inside our silence there is nothing of the browser's to point at.
+  assert.deepEqual(await positions(legs[0], { lastWordEndMs: 90, audioEndMs: 100 }), { lastWordEndMs: undefined, audioEndMs: undefined });
+
+  // A dropped frame was still sent by the browser: later positions shift by
+  // it, and a word ending just before the gap stays before it.
+  client.socket.send(pcm(9));
+  client.socket.send(pcm(2));
+  await heard(legs[0], 4);
+  assert.deepEqual(await positions(legs[0], { lastWordEndMs: 260, audioEndMs: 340 }), { lastWordEndMs: 160, audioEndMs: 320 });
+  // Never past the audio there is.
+  assert.deepEqual(await positions(legs[0], { audioEndMs: 400 }), { lastWordEndMs: undefined, audioEndMs: 320 });
+
+  // A reopened stream counts from zero again; the browser does not.
+  t.mock.timers.tick(5_000);
+  legs[0].emit({ type: "status", status: "stopped" });
+  client.socket.send(pcm(3));
+  await until(() => legs.length === 2 && legs[1].frames.length === 1, "the reopened stream");
+  assert.deepEqual(await positions(legs[1], { lastWordEndMs: 40, audioEndMs: 80 }), { lastWordEndMs: 360, audioEndMs: 400 });
+
+  legs[1].emit({ type: "final", transcript: "Airo undo", turnIndex: 0, trigger: "model" });
+  const final = await client.nextMessage("transcription.final");
+  assert.equal(final.trigger, "model");
+  assert.equal("lastWordEndMs" in final, false);
+  assert.equal("audioEndMs" in final, false);
+  client.socket.close();
+});
+
+test("a word that ends exactly at a dropped frame is not moved past the gap by rounding", { timeout: 5_000 }, async (t) => {
+  const { legs, provider } = recordingProvider({ dropFrame: (frame) => frame[0] === 9 });
+  const url = await startServer(t, { auth: fakeAuth({ entitledOrganizations: ["org-a"] }), provider });
+  const client = connect(url, "a");
+  client.socket.once("open", () => client.socket.send(JSON.stringify({ type: "transcription.start", sampleRate: 24_000 })));
+  await client.nextMessage("transcription.ready");
+  // 40 ms frames after 100 ms of our own silence; 140 ms is not exact as a fraction of a second.
+  const frame = (fill, ms = 40) => Buffer.alloc(ms * 48, fill);
+  client.socket.send(frame(1));
+  client.socket.send(frame(9, 400));
+  client.socket.send(frame(2));
+  await until(() => legs[0].frames.length === 3, "the audio");
+  legs[0].emit({ type: "partial", transcript: "Airo", turnIndex: 0, lastWordEndMs: 140, audioEndMs: 180 });
+  const partial = await client.nextMessage("transcription.partial");
+  assert.equal(partial.lastWordEndMs, 40);
+  assert.equal(partial.audioEndMs, 480);
+  client.socket.close();
+});
+
+test("positions count from the first audio after ready, not from audio sent too early", { timeout: 5_000 }, async (t) => {
+  let letOpen = () => {};
+  const { legs, provider } = recordingProvider({ whenOpened: () => new Promise((resolve) => { letOpen = resolve; }) });
+  const url = await startServer(t, { auth: fakeAuth({ entitledOrganizations: ["org-a"] }), provider });
+  const client = connect(url, "a");
+  client.start();
+  await until(() => legs.length === 1, "the opening");
+  client.socket.send(pcm(1));
+  await delay(30);
+  letOpen();
+  await client.nextMessage("transcription.ready");
+  client.socket.send(pcm(2));
+  await until(() => legs[0].frames.length === 2, "both frames");
+  legs[0].emit({ type: "partial", transcript: "Airo", turnIndex: 0, lastWordEndMs: 80, audioEndMs: 120 });
+  const partial = await client.nextMessage("transcription.partial");
+  assert.equal("lastWordEndMs" in partial, false);
+  assert.equal(partial.audioEndMs, 40);
+  client.socket.close();
+});
+
+test("replayed audio keeps the position it first had", { timeout: 5_000 }, async (t) => {
+  const { legs, provider } = recordingProvider();
+  const url = await startServer(t, {
+    auth: fakeAuth({ entitledOrganizations: ["org-a"] }),
+    provider,
+    transcription: { maxSessionMs: 400 },
+  });
+  const client = connect(url, "a");
+  client.start();
+  await client.nextMessage("transcription.ready");
+  client.socket.send(pcm(1));
+  client.socket.send(pcm(1));
+  await until(() => legs[0].frames.length === 3, "the first turn");
+  legs[0].emit({ type: "final", transcript: "Airo undo", turnIndex: 0 });
+  const talking = setInterval(() => client.socket.send(pcm(2)), 40);
+  t.after(() => clearInterval(talking));
+  await until(() => legs.length === 2 && legs[0].aborted, "the handover");
+  clearInterval(talking);
+  // The replacement's first 80 ms are the third 80 ms of the browser's audio.
+  legs[1].emit({ type: "partial", transcript: "Airo", turnIndex: 0, lastWordEndMs: 50, audioEndMs: 80 });
+  const partial = await client.nextMessage("transcription.partial");
+  assert.equal(partial.lastWordEndMs, 210);
+  assert.equal(partial.audioEndMs, 240);
   client.socket.close();
 });
 

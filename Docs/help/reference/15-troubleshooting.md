@@ -6,7 +6,7 @@ categoryLabel: Troubleshooting and reference
 order: 15
 status: reference
 audiences: ["everyone", "admins"]
-lastVerified: 2026-11-11
+lastVerified: 2026-12-25
 sources: ["apps/web/src/features/board/AirboardPrototype.tsx", "apps/web/src/features/board/screenUnderlay.ts", "apps/web/src/platform/auth.tsx"]
 ---
 
@@ -23,11 +23,22 @@ meeting URLs, credentials, or raw media in a support request.
 
 ## Airo voice is unavailable
 
-1. Confirm the browser allows the microphone for this site, then reload the
-   board; Airo starts on its own.
-2. Check that **Airboard audio input** is on in **Settings → Preferences**.
-3. Check whether organization policy permits audio input.
-4. Use the typed composer.
+The microphone button at the top of the board says what is wrong. Click it to
+try again, or to see how to fix it.
+
+1. **Muted:** click it to unmute.
+2. **Click to talk:** click anywhere on the board.
+3. **Mic blocked** or **Allow mic:** allow the microphone for this site in the
+   browser, then click it again.
+4. **Not listening:** check your network and that a microphone is plugged in.
+   Airboard also keeps trying on its own.
+5. **Voice off:** check that **Airboard audio input** is on in **Settings →
+   Preferences**, and whether your workspace admin turned voice off.
+
+Typed commands work in every case.
+
+If it says **Listening** but nothing happens, say `Airo` first, and check that
+the browser is using the right microphone.
 
 If typed canonical commands work but natural-language recovery does not, the
 semantic provider may be unavailable while the deterministic path remains

@@ -151,7 +151,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     // Local development has an explicit server-signed identity. It is issued
     // only on loopback and is never enabled by the production API config.
-    void airboardApi<{ accessToken: string }>("/auth/development", { method: "POST" })
+    const developmentSignIn = () => airboardApi<{ accessToken: string }>("/auth/development", { method: "POST" });
+    if (process.env.NEXT_PUBLIC_AIRBOARD_TEST_HOOKS === "1") {
+      // Browser tests renew the sign-in as Supabase does every hour: the same
+      // person, with a new token.
+      Object.assign(window, {
+        __airboardRenewSignIn: async () => setDevelopmentToken((await developmentSignIn()).accessToken),
+      });
+    }
+    void developmentSignIn()
       .then((result) => {
         accountLoadRef.current = loadAccount(result.accessToken);
         setDevelopmentToken(result.accessToken);
@@ -229,10 +237,9 @@ export function AuthGate({ children }: { children: ReactNode }) {
         window.location.replace(live);
         return;
       }
-      const returnPath = safeAppPath(
-        `${pathname}${typeof window !== "undefined" ? window.location.search : ""}`,
-        pathname,
-      );
+      // The address, not the route: a new board's address becomes that board's
+      // without the router knowing, and signing in again must reopen it.
+      const returnPath = safeAppPath(`${window.location.pathname}${window.location.search}`, pathname);
       router.replace(`/login?next=${encodeURIComponent(returnPath)}`);
     }
   }, [auth.accessToken, auth.loading, pathname, router]);

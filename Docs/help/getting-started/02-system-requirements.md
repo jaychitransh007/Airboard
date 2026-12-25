@@ -6,7 +6,7 @@ categoryLabel: Getting started
 order: 2
 status: reference
 audiences: ["everyone", "admins"]
-lastVerified: 2026-11-11
+lastVerified: 2026-12-25
 sources: ["Docs/Platform Support Matrix.md", "Docs/Browser Matrix.md", "apps/api/src/config.ts", "apps/web/src/features/board/mediaPermissionPreference.ts", "apps/web/src/features/board/screenUnderlay.ts"]
 ---
 
@@ -49,8 +49,8 @@ input. Airboard must not block the board because camera input is missing.
 
 Airo requires microphone permission and a configured realtime transcription
 provider. A board asks for the camera and microphone as soon as it opens. If
-voice is unavailable, hand tracking still starts and the Airo panel says why
-voice is off. Typed commands keep working.
+voice is unavailable, hand tracking still starts and the microphone button at
+the top of the board says why. Typed commands keep working.
 
 Natural-language recovery additionally depends on the semantic intent provider.
 Canonical commands continue to work when that provider is unavailable.

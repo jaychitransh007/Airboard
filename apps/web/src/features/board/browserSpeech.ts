@@ -22,7 +22,10 @@ export type BrowserWakeCommandCallbacks = {
 };
 
 export type BrowserWakeCommandRouter = {
-  consumeFinalTranscript(transcript: string): void;
+  /** `beganAt`: when this speech began, for how fresh an earlier "Airo" must be. Default: now. */
+  consumeFinalTranscript(transcript: string, beganAt?: number): void;
+  /** The commands consumeFinalTranscript would emit now. Changes nothing. */
+  peek(transcript: string, beganAt?: number): BrowserWakeCommandEvent[];
   reset(): void;
 };
 
@@ -73,71 +76,63 @@ export function createBrowserWakeCommandRouter(
   // so the expiry window is measured from the wake, not from the latest turn.
   let pendingWakeArmedAt = 0;
 
-  const emitCommand = (wake: BrowserWakeEvent, transcript: string, armedAt: number) => {
-    const command = normalizeBrowserWakeCommand(transcript);
-    if (!command) {
-      pendingWake = wake;
-      pendingWakeArmedAt = armedAt;
-      return;
-    }
-    pendingWake = null;
-    callbacks.onCommand({ ...wake, command });
-  };
+  /** What a finalized turn does: who was addressed, what they asked, and what stays armed. */
+  const readTurn = (transcript: string, beganAt = now()) => {
+    const events: (
+      | { type: "wake"; event: BrowserWakeEvent }
+      | { type: "command"; event: BrowserWakeCommandEvent }
+    )[] = [];
+    // The armed wake counts only while it is fresh.
+    const carried =
+      pendingWake && beganAt - pendingWakeArmedAt <= WAKE_PENDING_MAX_AGE_MS ? pendingWake : null;
+    let armed: BrowserWakeEvent | null = null;
+    let armedAt = pendingWakeArmedAt;
+    const takeCommand = (wake: BrowserWakeEvent, text: string, wakeArmedAt: number) => {
+      const command = commandAfterWake(text);
+      armed = command ? null : wake;
+      if (command) events.push({ type: "command", event: { ...wake, command } });
+      else armedAt = wakeArmedAt;
+    };
 
-  // Return the armed wake only if it has not expired; drop it otherwise.
-  const takeFreshPendingWake = (): BrowserWakeEvent | null => {
-    if (!pendingWake) {
-      return null;
+    const wakeMatches = findWakePhrases(transcript);
+    const firstWake = wakeMatches[0];
+    if (!firstWake) {
+      if (carried) takeCommand(carried, transcript, pendingWakeArmedAt);
+      return { events, armed, armedAt };
     }
-    if (now() - pendingWakeArmedAt > WAKE_PENDING_MAX_AGE_MS) {
-      pendingWake = null;
-      return null;
+    if (carried) {
+      const commandBeforeWake = transcript.slice(0, firstWake.index);
+      const beforeWake = normalizeBrowserWakeCommand(commandBeforeWake);
+      // Text before an in-sentence wake ("and now Airo …", "thanks Airo …")
+      // is only a command for the carried wake when it reads as one.
+      if (beforeWake && !isWakeLeadInOnly(beforeWake)) {
+        takeCommand(carried, commandBeforeWake, pendingWakeArmedAt);
+      }
     }
-    return pendingWake;
+    wakeMatches.forEach((wake, index) => {
+      const event = { wakePhrase: wake.wakePhrase, transcript };
+      events.push({ type: "wake", event });
+      takeCommand(
+        event,
+        transcript.slice(wake.end, wakeMatches[index + 1]?.index ?? transcript.length),
+        now(),
+      );
+    });
+    return { events, armed, armedAt };
   };
 
   return {
-    consumeFinalTranscript: (transcript) => {
-      const wakeMatches = findWakePhrases(transcript);
-      if (wakeMatches.length === 0) {
-        const wake = takeFreshPendingWake();
-        if (wake) {
-          emitCommand(wake, transcript, pendingWakeArmedAt);
-        }
-        return;
-      }
-
-      const firstWake = wakeMatches[0];
-      const carriedWake = takeFreshPendingWake();
-      if (carriedWake && firstWake) {
-        const commandBeforeWake = transcript.slice(0, firstWake.index);
-        const beforeWake = normalizeBrowserWakeCommand(commandBeforeWake);
-        // Text before an in-sentence wake ("and now Airo …", "thanks Airo …")
-        // is only a command for the carried wake when it reads as one.
-        if (beforeWake && !isWakeLeadInOnly(beforeWake)) {
-          emitCommand(carriedWake, commandBeforeWake, pendingWakeArmedAt);
-        } else {
-          pendingWake = null;
-        }
-      } else {
-        pendingWake = null;
-      }
-
-      for (let index = 0; index < wakeMatches.length; index += 1) {
-        const wake = wakeMatches[index];
-        if (!wake) {
-          continue;
-        }
-        const event = { wakePhrase: wake.wakePhrase, transcript };
-        callbacks.onWake?.(event);
-        const nextWake = wakeMatches[index + 1];
-        emitCommand(
-          event,
-          transcript.slice(wake.end, nextWake?.index ?? transcript.length),
-          now(),
-        );
+    consumeFinalTranscript: (transcript, beganAt) => {
+      const turn = readTurn(transcript, beganAt);
+      pendingWake = turn.armed;
+      pendingWakeArmedAt = turn.armedAt;
+      for (const entry of turn.events) {
+        if (entry.type === "wake") callbacks.onWake?.(entry.event);
+        else callbacks.onCommand(entry.event);
       }
     },
+    peek: (transcript, beganAt) =>
+      readTurn(transcript, beganAt).events.flatMap((entry) => (entry.type === "command" ? [entry.event] : [])),
     reset: () => {
       pendingWake = null;
     },
@@ -181,7 +176,7 @@ export function classifyBrowserWakeTranscript(
       continue;
     }
     const nextWake = matches[index + 1];
-    const command = normalizeBrowserWakeCommand(
+    const command = commandAfterWake(
       transcript.slice(wake.end, nextWake?.index ?? transcript.length),
     );
     if (command) {
@@ -203,12 +198,30 @@ type WakePhraseMatch = {
 };
 
 const WAKE_PHRASE_PATTERN =
-  /\b(?:air\s*board|air[\s-]+row|air[\s-]+oh|air[\s-]+o|airoh|airo|aero)\b/giu;
+  /\b(?:air\s*board|air[\s-]+row|air[\s-]+oh|air[\s-]+o|airoh|airo|aero|eero)\b/giu;
 
 // "Arrow" is a common Chrome rendering of "Airo", but it is also an ordinary
 // diagram word. It is only considered at the very start of a turn (optionally
 // after a greeting such as "Hey"), and only when a command follows.
 const PREFIX_ARROW_PATTERN = /^\s*(?:(?:hey|hi|hello|okay|ok)[\s,.:;!?\u2013\u2014-]+)*(arrow)\b/iu;
+
+const SHAPE_NAME = String.raw`(?:(?:api\s+)?gateway|a\s+p\s+i|api|actor|box|browser|cache|circle|client|component|condition|connector|database|decision|diamond|ellipse|frontend|backend|load\s+balancer|node|note|process|queue|rectangle|server|service|shape|square|step|sticky(?:\s+note)?|text|user|worker)(?:e?s)?`;
+const SENTENCE_END = String.raw`[\s.!?,]*$`;
+const NAMED_OR_PLACED = String.raw`called|named|labell?ed|next\s+to|beside|below|above|under|between|to\s+the\s+(?:left|right)|on\s+the\s+(?:left|right)`;
+/** A shape by name, then nothing, or only what names or places it or asks for more. */
+const JUST_A_SHAPE = String.raw`${SHAPE_NAME}(?=${SENTENCE_END}|\s+(?:${NAMED_OR_PLACED}|here|there|and\s+(?:an?|connect|then))\b)`;
+const HOW_MANY = String.raw`(?:an?|one|two|three|four|five|\d+)\s+(?:new\s+)?`;
+
+/** "Add a user", with the shape named and nothing said after it that isn't about the drawing. */
+export const ADDS_A_SHAPE = String.raw`(?:add|create|draw)\s+${HOW_MANY}${JUST_A_SHAPE}`;
+
+// "Error" is another rendering, and people read errors out loud ("error,
+// delete the cache and try again"). Only adding a shape counts, which one undo
+// takes back, and only without a full stop between.
+const PREFIX_ERROR_PATTERN = new RegExp(
+  String.raw`^\s*(?:(?:hey|okay|ok)[\s,]+)?(error)(?=[\s,]+(?:add|create|draw)\s+${HOW_MANY}${SHAPE_NAME}(?:${SENTENCE_END}|\s+(?:called|named|labell?ed|next\s+to|beside|below|above|between|(?:to|on)\s+the\s+(?:left|right)|here|and\s+(?:an?|connect))\b))`,
+  "iu",
+);
 
 // A brand mention inside a diagram narrative is content, not activation.
 // Accept wake phrases where a person would address Airo: at the beginning of
@@ -343,6 +356,11 @@ export function isReferenceAnswerUtterance(utterance: string): boolean {
 
 function findWakePhrases(transcript: string): WakePhraseMatch[] {
   const matches: WakePhraseMatch[] = [];
+  const errorPrefix = PREFIX_ERROR_PATTERN.exec(transcript);
+  if (errorPrefix?.[1]) {
+    const index = errorPrefix[0].lastIndexOf(errorPrefix[1]);
+    matches.push({ wakePhrase: errorPrefix[1], index, end: index + errorPrefix[1].length });
+  }
   const arrowPrefix = PREFIX_ARROW_PATTERN.exec(transcript);
   const arrowWakePhrase = arrowPrefix?.[1];
   if (arrowPrefix && arrowWakePhrase) {
@@ -399,7 +417,7 @@ function findWakePhrases(transcript: string): WakePhraseMatch[] {
 }
 
 function isMishearingWake(wakePhrase: string): boolean {
-  return /^(?:aero|air\s*board)$/iu.test(wakePhrase);
+  return /^(?:aero|eero|air\s*board)$/iu.test(wakePhrase);
 }
 
 /**
@@ -427,6 +445,8 @@ const WAKE_AS_SUBJECT_PATTERN =
   /^\s+(?:can|could|will|would|should|might|may|must|shall|is|was|isn't|wasn't|does|doesn't|did|didn't|has|hasn't|had|just|already|really|never|always|keeps|seems|works|handles|knows|thinks|said|says|told|went|got|gets|made|added|drew|deleted|created)\b(?!\s+(?:you|u)\b)/iu;
 
 function isWakeAsSubject(remainder: string): boolean {
+  const command = normalizeBrowserWakeCommand(remainder);
+  if (mendMisheardVerb(command) !== command) return false;
   return WAKE_AS_SUBJECT_PATTERN.test(normalizeApostrophes(remainder));
 }
 
@@ -475,6 +495,40 @@ export function normalizeBrowserWakeCommand(command: string): string {
     .replace(/[\s,;]+$/u, "")
     .trim();
   return trimmed.replace(MISHEARD_CREATE_PREFIX, "add");
+}
+
+const COLOUR = "(?:red|blue|green|yellow|orange|purple|pink|teal|gr[ae]y|black|white|brown)";
+
+/** "Airo, add a user" is often heard as "at a user" … */
+const MISHEARD_ADD = new RegExp(String.raw`^at(?=\s+${HOW_MANY}${JUST_A_SHAPE})`, "iu");
+/** … or "had a user", which is also how people say what was there: "had a queue there". */
+const MISHEARD_ADD_AS_HAD = new RegExp(
+  String.raw`^had(?=\s+${HOW_MANY}${SHAPE_NAME}(?:(?:\s+here)?${SENTENCE_END}|\s+(?:${NAMED_OR_PLACED})\b))`,
+  "iu",
+);
+/** "Add a cache" as "added cash", which nobody says of Airo. */
+const MISHEARD_ADD_CACHE = /^(?:added|add|had)(?:\s+a)?\s+cash(?=[\s.!?,]*$|\s+(?:called|named|next\s+to|below|above|beside|here)\b)/iu;
+/** "Make it red" as "made it red". "Made the whole thing red" is somebody saying what Airo did. */
+const MISHEARD_MAKE = new RegExp(
+  String.raw`^made(?=\s+(?:it|this|that|them|these|those|(?!(?:the|an?|my|our|your|his|her|their|everything|everyone|all|some|every|whole|wrong)\b)\S+(?:\s+\S+)?)\s+${COLOUR}${SENTENCE_END})`,
+  "iu",
+);
+
+function mendMisheardVerb(command: string): string {
+  return command
+    .replace(MISHEARD_ADD, "add")
+    .replace(MISHEARD_ADD_AS_HAD, "add")
+    .replace(MISHEARD_ADD_CACHE, "add a cache")
+    .replace(MISHEARD_MAKE, "make");
+}
+
+/**
+ * What was asked of Airo, given the words after its name. Verbs that speech
+ * recognition gets wrong are mended only here: without the name, "had a user"
+ * is somebody talking about a user.
+ */
+function commandAfterWake(text: string): string {
+  return mendMisheardVerb(normalizeBrowserWakeCommand(text));
 }
 
 /**

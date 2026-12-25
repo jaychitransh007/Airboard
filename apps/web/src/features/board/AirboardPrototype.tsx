@@ -1,15 +1,12 @@
 "use client";
 
-import Link from "next/link";
 import {
-  AIRBOARD_SEMANTIC_NODE_CAPABILITIES,
   applyDiagramCommand,
   applyDiagramUndo,
   applyBoardEvent,
   boardPreview,
   createBoardSceneElement,
-  isSceneOnlyElement,
-  createEraseAction,
+  isActiveElement,
   createEventEnvelope,
   createInitialBoardState,
   createRichTextDocument,
@@ -17,23 +14,13 @@ import {
   invertBoardElementPatches,
   isCompoundBoardCommand,
   parseBoardSceneIntent,
-  richTextToPlainText,
-  shapeCatalogEntry,
   type AnnotationPoint,
-  type AnnotationNodeType,
   type BoardElementPatchOperation,
   type BoardEvent,
   type BoardSceneElement,
-  type BoardSceneIntent,
-  type SceneIntentPronoun,
-  type SceneIntentTarget,
   type BoardState,
-  type SceneIntentPlacementDirection,
-  type CodeLanguage,
   type CursorState,
-  type DiagramCommand,
   type SemanticPlan,
-  type StrokeAnnotation,
   type StrokePoint,
 } from "@airboard/core";
 import { classifyBrowserWakeTranscript } from "./browserSpeech";
@@ -42,7 +29,6 @@ import {
   boardContentChanged,
   buildSemanticIntentContext,
   describeSemanticPlan,
-  resolveIntentOperation,
   groundSemanticPlan,
 } from "./intentPipeline";
 import { commitCommandTurn, diagramRedoEvents } from "./commandTurnCoordinator";
@@ -73,11 +59,8 @@ import {
   GestureTraceJournal,
   coordinateRawLandmarkFrame,
   reportGestureInferenceFailure,
-  type RawLandmarkFrameGeometry,
-  type RawLandmarkFrameSource,
   type GestureTraceStage,
 } from "./gestureFrameCoordinator";
-import type { GestureFrameOwner } from "./gestureFrameArbitration";
 import { createGestureTraceReporter } from "./gestureTrace";
 import { handPerceptionOptions } from "./gesturePerceptionConfig";
 import {
@@ -103,7 +86,6 @@ import {
 import {
   CAMERA_PRESENTATION_SCRIM,
   cameraCanvasScrim,
-  MIN_CAMERA_PRESENTATION_SCRIM,
   SCREEN_PRESENTATION_SCRIM,
   screenFriendlyScrim,
 } from "./lightboardComposition";
@@ -115,23 +97,28 @@ import {
   stickyHeightForText,
 } from "./sceneContextToolbarHelpers";
 import { SceneTextEditor } from "./SceneTextEditor";
+import { AiroPanel } from "./ui/AiroPanel";
+import { commandForHeardSpeech, type LiveDraftEnv } from "./liveDraft/liveDraftReader.ts";
+import { LiveDrawing, type DraftCommit } from "./liveDraft/liveDrawing.ts";
+import { liveDrawingEnabled } from "./liveDraft/liveDrawingSwitch.ts";
+import { BoardNotices } from "./ui/BoardNotices";
+import { BoardSettingsDrawer } from "./ui/BoardSettingsDrawer";
+import { BoardTopBar } from "./ui/BoardTopBar";
+import { CanvasHistoryControls } from "./ui/CanvasHistoryControls";
+import { DeleteBoardDialog } from "./ui/DeleteBoardDialog";
 import { ShareDialog, type BoardShareAccess, type LiveLinkControls } from "./ShareDialog";
 import { forgetLiveSession, liveBoardLink, liveStartFailure, rememberedLiveSession, rememberLiveSession, type LiveStartFailure } from "./shareLinks";
-import { deniedMediaHelp } from "./mediaPermissionHelp";
 import { ScenePlaybackOverlay } from "./ScenePlaybackOverlay";
 import {
-  ALL_SHAPES,
   CREATION_DRAG_MIME,
+  creationToolForPlacementTool,
   creationToolLabel,
   legacyToolForCreationTool,
   resolveCreationShortcut,
   type CreationToolId,
+  type LegacyPlacementTool,
 } from "./creationToolCatalog";
-import {
-  centeredTransform,
-  createSceneElementForTool,
-  type SceneCreationOptions,
-} from "./sceneCreation.ts";
+import { centeredTransform } from "./sceneCreation.ts";
 import {
   linkPreviewFields,
   loadBoardAssetObjectUrl,
@@ -160,10 +147,30 @@ import {
 import {
   VoiceCommandCoalescer,
   VoiceCommandRouter,
+  coalescerInterimText,
+  soundsMeantForAiro,
+  type VoiceCoalescerFlushInfo,
   type VoiceGateMode,
   type VoiceRouteDecision,
+  wordsToShow,
 } from "./voiceCommandRouter";
-import { airoSoundsEnabled, playAiroCue, setAiroSoundsEnabled } from "./airoCues";
+import { isCompleteLocalEditCommand } from "./immediateVoiceCommands";
+import {
+  expandSpokenCreateAndConnect,
+  parseDiagramVisibilityIntent,
+  predictSemanticPlannerIssue,
+  semanticParserIssue,
+} from "./semanticPlannerIssue";
+import {
+  SemanticSpeculation,
+  composeSemanticRequestOptions,
+  plannerRequestAddressedBy,
+  plannerRequestHasPointer,
+  semanticRequestFingerprint,
+  semanticSpeculationKey,
+  voiceAddressedBy,
+} from "./semanticSpeculation";
+import { airoSoundsEnabled, playAiroCue } from "./airoCues";
 import {
   createRealtimeSpeechSession,
   fetchRealtimeTranscriptionConfig,
@@ -179,31 +186,30 @@ import {
   semanticIntentIssueMessage,
   shouldUseSemanticIntentFallback,
   type SemanticIntentConfig,
-  type SemanticIntentPendingClarification,
   type SemanticIntentAddressedBy,
   type SemanticIntentParserIssue,
+  type SemanticIntentResolution,
 } from "./semanticIntent";
 import {
   exportCanvasPng,
-  findAnnotationObjectAtPoint,
   findSceneElementAtPoint,
-  findIntersectingStrokeIds,
   renderBoard,
   sceneElementsForRender,
-  type AnnotationRenderObject,
 } from "@airboard/drawing-engine";
 import {
+  createHandTracker,
   defaultGestureConfig,
   defaultVirtualSurfaceFrictionConfig,
   estimatePalmPresentation,
   frictionPresets,
   GesturePipeline,
   HybridGestureController,
-  MediaPipeHandTracker,
   type DetectedHand,
   type FrictionPreset,
   type GestureConfig,
   type GestureResult,
+  type HandTracker,
+  type HandTrackerCallbacks,
   type HybridGestureControllerOutput,
   type MarkerInputMode,
   type VirtualSurfaceFrictionConfig,
@@ -219,26 +225,14 @@ import { useMenuKeyboard } from "../../platform/menuKeyboard";
 import { useModalFocus } from "../../platform/modalFocus";
 import { copyCanvasImage, downloadCanvasPdf } from "./boardExport";
 import {
-  annotationNeedsLabel,
-  buildAnnotationPoints,
-  createObjectFromPlacement,
-  getBoundConnectorUpdates,
-  getAnnotationLabelAnchor,
   isPlacementTool,
-  resizeBoundsAnnotation,
-  snapAnnotationToBoard,
-  translateAnnotation,
-  updateLineEndpoint,
-  type AlignmentGuide,
-  type AnnotationResizeHandle,
-  type GestureAnnotationResult,
+  placementGhostElement,
   type ObjectDockTool,
-} from "./gestureAnnotationMode";
+} from "./placementGhost";
 import {
   buildGestureMoveTargets,
-  gestureTargetWorld,
+  isHandTargetableSceneElement,
   resolveHandConnectorEnds,
-  resolveResizeHandleForInput,
 } from "./gestureObjectManipulation";
 import {
   HandDwellSelectTracker,
@@ -253,7 +247,6 @@ import {
   shouldRetryCameraStart,
   type CameraRecoveryReason,
 } from "./cameraRecovery";
-import { sceneNodeLabel } from "./semanticBoardObjects";
 import {
   parseIntentCanvasCommand,
   type ParsedIntentCanvasCommand,
@@ -270,312 +263,127 @@ import {
 } from "./interactionAttribution";
 import {
   airoStartPlan,
-  mediaPermissionLabel,
   queryMediaPermission,
   requestMediaAccess,
+  watchMediaPermissions,
   type MediaPermissionState,
 } from "./mediaPermissionPreference";
-
-type CameraStatus = "idle" | "starting" | "tracker_loading" | "active" | "blocked" | "tracker_error" | "error";
-type ScreenUnderlayStatus = "idle" | "starting" | "active" | "blocked" | "error";
-
-type RawLandmarkFrameRequest = {
-  hands: readonly DetectedHand[];
-  timestampMs: number;
-  inferenceMs?: number;
-  source: RawLandmarkFrameSource;
-  geometry: RawLandmarkFrameGeometry;
-};
-
-type RawLandmarkFrameOutcome = {
-  owner: GestureFrameOwner | null;
-  pipelineGesture: GestureResult["gesture"] | null;
-  hybridState: HybridGestureControllerOutput["state"] | null;
-};
-
-type ObjectGestureState =
-  | "hover"
-  | "grab"
-  | "placing"
-  | "no target"
-  | "erase";
-
-type SpeechRecognitionStatus =
-  | "idle"
-  | "waiting"
-  | "hearing"
-  | "wake-detected"
-  | "wake-missing"
-  | "interpreting"
-  | "command-recognized"
-  | "command-rejected"
-  | "error";
-
-type CopilotActivityEntry = {
-  id: number;
-  source: "Voice" | "Airo" | "Board" | "You";
-  title: string;
-  detail: string;
-  tone: "neutral" | "active" | "success" | "warning";
-  /** Applied a board change; offer the one-tap undo toast. */
-  undoable?: boolean;
-};
-
-type PrepareIntentCommandResult = "previewed" | "applied" | "no-op" | "rejected";
-
-type IntentPreparationOutcome = {
-  result: PrepareIntentCommandResult;
-  preparedText: string;
-  source: "deterministic" | "semantic";
-  stepCount: number;
-};
-
-type SceneIntentExecutionResult =
-  | "applied"
-  | "rejected"
-  | "deferred"
-  | "unrecognized";
-
-type VoiceCommandTraceContext = {
-  voiceTurnId: string;
-  transcript: string;
-  wakePhrase: string;
-  engine: "realtime";
-  provider?: string | undefined;
-  model?: string | undefined;
-  confidence?: number | undefined;
-  turnIndex?: number | undefined;
-  /** Pointing captured when the command was routed, not when it runs. */
-  reference?: VoiceReference | undefined;
-};
-
-type SpeechEngine = "loading" | "realtime" | "unavailable";
-
-type ActiveSpeechSession = RealtimeSpeechSession;
-
-type UndoAction =
-  | {
-      type: "stroke";
-      strokeId: string;
-    }
-  | {
-      type: "erase";
-      strokeIds: string[];
-    }
-  | {
-      type: "diagram";
-      undoEvents: BoardEvent[];
-      /** The forward events, kept so an undone Airo change can be redone. */
-      redoEvents?: BoardEvent[];
-      selectionBefore: string[];
-      originatingInteractionId?: string;
-    }
-  | {
-      type: "scene_created";
-      elementId: string;
-    }
-  | {
-      type: "scene_deleted";
-      elementId: string;
-    }
-  | {
-      type: "scene_created_batch" | "scene_deleted_batch";
-      elementIds: string[];
-      selectionBefore?: string[];
-      selectionAfter?: string[];
-    }
-  | {
-      type: "scene_patched";
-      elementId: string;
-      inversePatches: BoardElementPatchOperation[];
-    }
-  | {
-      type: "scene_batch";
-      entries: { elementId: string; inversePatches: BoardElementPatchOperation[] }[];
-    };
-
-type UndoSource = "button" | "keyboard" | "voice" | "semantic";
-
-type SceneMoveSnapshot = {
-  pointerId: number;
-  inputSource: NonNullable<CursorState["inputSource"]>;
-  elementId: string;
-  start: AnnotationPoint;
-  element: BoardSceneElement;
-  relatedElements: BoardSceneElement[];
-  boundConnectors: Extract<BoardSceneElement, { kind: "connector" }>[];
-  /** Where the latest preview put the pointer. */
-  lastPoint?: AnnotationPoint;
-};
-
-type PendingIntent = {
-  parsed: ParsedIntentCanvasCommand | null;
-  parsedSteps: ParsedIntentCanvasCommand[];
-  stepCount: number;
-  confidenceBand: "high" | "medium" | "low";
-  requestText: string;
-  message: string;
-  baseState: BoardState;
-  baseSelectionIds: string[];
-  requiresExplicitConfirmation: boolean;
-  commands: DiagramCommand[];
-  selectionAfter?: string[];
-  ghosts?: AnnotationRenderObject[];
-  voiceTurnId?: string;
-};
-
-type SemanticExecutionSnapshot = {
-  boardState: BoardState;
-  /** What "current_selection" means in the plan: the request-time selection. */
-  selectionIds: string[];
-  /**
-   * The selection the commit is checked against. It is the live selection when
-   * a turn was rebased because the selection changed during planning, so the
-   * rebased turn is not rejected as stale for that very change.
-   */
-  baseSelectionIds?: string[];
-  /**
-   * The selection when the person spoke, kept through a rebase: when it held
-   * anything, "this" never falls back to guessing the newest shape.
-   */
-  requestSelectionIds?: string[];
-  primarySelectionId: string | null;
-  hoverStrokeId: string | null;
-  pointer: { x: number; y: number } | null;
-  /** Dimensions of the VISIBLE board window (screen size ÷ viewport scale). */
-  canvasWidth: number;
-  canvasHeight: number;
-  /** Board coordinates of the visible window's top-left corner. */
-  viewOrigin: { x: number; y: number };
-};
-
-type PendingSemanticClarification = {
-  request: SemanticIntentPendingClarification;
-  boardState: BoardState;
-  selectionIds: string[];
-  askedAt: number;
-};
-
-/** How long Airo's question waits for an answer, whatever else happens on the board. */
-const CLARIFICATION_ANSWER_MS = 30_000;
-
-
-type ObjectInteraction =
-  | {
-      mode: "placing";
-      tool: ObjectDockTool;
-      creationTool?: CreationToolId;
-      start: AnnotationPoint;
-    }
-  | {
-      mode: "catalog_carrying";
-      tool: ObjectDockTool;
-      creationTool?: CreationToolId;
-      point: AnnotationPoint;
-      pickupScreenPoint: { x: number; y: number };
-      catalogBounds: {
-        left: number;
-        top: number;
-        right: number;
-        bottom: number;
-      };
-      enteredCanvas: boolean;
-    }
-  | {
-      mode: "moving";
-      strokeId: string;
-      start: AnnotationPoint;
-      initialAnnotation: StrokeAnnotation;
-    }
-  | {
-      mode: "resizing";
-      strokeId: string;
-      handle: AnnotationResizeHandle;
-      initialAnnotation: StrokeAnnotation;
-    };
-
-const BOARD_SESSION_ID = "local-standalone-board";
-const PARTICIPANT_ID = "local-owner-participant";
-const OWNER_USER_ID = "local-owner";
-const AIRBOARD_API_URL =
-  process.env.NEXT_PUBLIC_AIRBOARD_API_URL?.trim() || "http://127.0.0.1:4000";
-const ERASER_RADIUS = 42;
-const OBJECT_GESTURE_GRAB_THRESHOLD = 0.45;
-const OBJECT_GESTURE_RELEASE_THRESHOLD = 0.32;
-const SEMANTIC_NODE_DOCK_TOOLS: Record<AnnotationNodeType, ObjectDockTool> = {
-  process: "flow",
-  service: "service",
-  database: "database",
-  queue: "queue",
-  user: "user",
-  api: "api",
-  decision: "decision",
-  terminator: "terminator",
-  io: "io",
-  document: "document",
-  note: "note",
-  circle: "circle",
-  custom: "box",
-};
-const OBJECT_DOCK: readonly { label: string; tool: ObjectDockTool }[] = [
-  { label: "Select", tool: "select" },
-  ...[...AIRBOARD_SEMANTIC_NODE_CAPABILITIES]
-    .sort((left, right) => left.palette.order - right.palette.order)
-    .map(({ title, nodeType }) => ({
-      label: title,
-      tool: SEMANTIC_NODE_DOCK_TOOLS[nodeType],
-    })),
-  { label: "Arrow", tool: "arrow" },
-  { label: "Connector", tool: "connector" },
-  { label: "Highlight", tool: "highlight" },
-  { label: "Eraser", tool: "eraser" },
-];
-
-/** How long the browser may take to answer for the camera before Airboard explains the wait. */
-const CAMERA_PROMPT_HINT_DELAY_MS = 1_500;
-const CAMERA_PROMPT_HINT =
-  "Your browser is asking to use the camera. Choose Allow in its prompt near the address bar. No prompt? Another app or tab may be using the camera.";
-/**
- * When a voice stream reaches the server's time limit and nobody has spoken
- * for this long, voice pauses instead of reconnecting: the tab is probably
- * forgotten, and streaming an empty room spends voice minutes.
- */
-const VOICE_QUIET_PAUSE_MS = 20 * 60_000;
-
-type SpeechPointing = { at: number; point: { x: number; y: number } | null; targetId: string | null };
-
-/** What the hand pointed at for one voice command: at speech start, then now. */
-type VoiceReference = {
-  point: { x: number; y: number } | null;
-  /** The shape under the hand when speech began: what "it" and "this" mean. */
-  startTargetId: string | null;
-  /** Up to two shapes pointed at during the command, in order. */
-  pointedIds: string[];
-};
-
-/** Words that mean "what I'm pointing at". */
-const DEICTIC_REFERENCE_PATTERN = /\b(?:this|that|it|these|those|them)\b/i;
-
-/** The planner accepts up to this much dialogue for a clarification answer. */
-const MAX_CLARIFICATION_TRANSCRIPT_CHARS = 2_000;
-
-/** Pointing older than this when speech starts is ignored. */
-const SPEECH_POINTING_MAX_AGE_MS = 4_000;
-
-type VoiceDecisionMetadata = {
-  engine: VoiceCommandTraceContext["engine"];
-  /**
-   * What the hand pointed at for this decision, captured when it was routed.
-   * The coalescer may hold the command and an earlier planner call may delay
-   * it; by then the next sentence's pointing has replaced the shared refs.
-   */
-  reference?: VoiceReference | undefined;
-  voiceTurnId?: string | undefined;
-  provider?: string | undefined;
-  model?: string | undefined;
-  confidence?: number | undefined;
-  turnIndex?: number | undefined;
-};
+import { blockedMediaHelp } from "./mediaPermissionHelp";
+import { microphoneCommand, useMicrophoneMute } from "./microphoneMute";
+import {
+  INPUT_MUTED_MESSAGE,
+  NOT_STARTED_MESSAGE,
+  NO_MICROPHONE_MESSAGE,
+  microphoneStatus,
+  voiceFaultMessage,
+  type MicrophoneStatus,
+  type VoiceEnd,
+  type VoiceLink,
+} from "./microphoneStatus";
+import {
+  AIRBOARD_API_URL,
+  AIRO_NOTICE_MS_PER_CHARACTER,
+  AIRO_NOTICE_VISIBLE_MS,
+  AIRO_QUESTION_VISIBLE_MS,
+  BOARD_SESSION_ID,
+  BOARD_TEXT_LIST_LIMIT,
+  CAMERA_PROMPT_HINT,
+  CAMERA_PROMPT_HINT_DELAY_MS,
+  CATALOG_DROP_EXIT_PX,
+  CATALOG_DROP_MIN_TRAVEL_PX,
+  CLARIFICATION_ANSWER_MS,
+  ERASER_RADIUS,
+  EXPORTS_BLOCKED_MESSAGE,
+  HAND_CUE_MS,
+  HAND_SCENE_POINTER_ID,
+  MAX_CLARIFICATION_TRANSCRIPT_CHARS,
+  MAX_PLAN_BOARD_CHANGES,
+  OBJECT_GESTURE_GRAB_THRESHOLD,
+  OBJECT_GESTURE_RELEASE_THRESHOLD,
+  OWNER_USER_ID,
+  PARTICIPANT_ID,
+  SPEECH_POINTING_MAX_AGE_MS,
+  UNDO_TOAST_VISIBLE_MS,
+  MAX_PLANS_WHILE_SPEAKING,
+  HAND_CONFIDENCE_SETTLE_MS,
+  HAND_TRACKING_SWITCH_WAIT_MS,
+  VOICE_CONFIG_MAX_AGE_MS,
+  VOICE_QUIET_PAUSE_MS,
+  WAKE_WORD_HINT_EVERY_MS,
+  WAKE_WORD_HINTS_PER_VISIT,
+  type ActiveSpeechSession,
+  type CameraStatus,
+  type CopilotActivityEntry,
+  type DockGestureOutcome,
+  type IntentPreparationOutcome,
+  type ObjectGestureState,
+  type ObjectInteraction,
+  type PendingIntent,
+  type PendingSemanticClarification,
+  type PrepareIntentCommandResult,
+  type RawLandmarkFrameOutcome,
+  type RawLandmarkFrameRequest,
+  type SceneMoveSnapshot,
+  type ScreenUnderlayStatus,
+  type SemanticExecutionSnapshot,
+  type SpeechEngine,
+  type SpeechPointing,
+  type SpeechRecognitionStatus,
+  type VoiceCommandTraceContext,
+  type VoiceDecisionMetadata,
+  type VoiceGateUi,
+  type VoiceReference,
+} from "./engine/boardTypes";
+import {
+  appendBoundedBoardEvents,
+  diagramCommandContext,
+  undoEntryCanBeRedone,
+  type UndoAction,
+  type UndoSource,
+} from "./history/boardHistory";
+import {
+  boardTargetLabel,
+  formatRecordingClock,
+  truncateSpeechTranscript,
+  mediaUploadFailure,
+  objectToolLabel,
+  sceneElementKindLabel,
+  sceneIntentFeedback,
+} from "./ui/boardLabels";
+import {
+  isScenePlacementTool,
+  scenePlacementPreviewTool,
+} from "./scene/scenePlacement";
+import {
+  COPILOT_VISIBILITY_KEY,
+  copilotRightInset,
+  copilotStartsOpen,
+} from "./ui/copilotPanel";
+import {
+  boundsBetween,
+  buildSceneMovePreview,
+  connectorAnchorPoint,
+  drawingElementIntersectsCircle,
+  elementCenter,
+  isInlineTextEditable,
+  mindMapDirectionOffset,
+  sceneElementUnionBounds,
+  sceneSectionMembers,
+  sceneTextEditorBounds,
+  strokePointBounds,
+} from "./scene/sceneGeometry";
+import {
+  appendSectionContainmentChanges,
+  connectorGeometryPatches,
+  sceneElementMovePatches,
+} from "./scene/sceneIntentPatches";
+import { planParsedIntent } from "./parsedIntentPlan";
+import { executeSceneIntent, resolveSceneFanIn, type SceneIntentHost } from "./scene/sceneIntentExecutor";
+import { createSceneMutations } from "./scene/sceneMutations";
+import {
+  sceneElementLockedForMutation,
+  sceneElementReferenceLabel,
+} from "./scene/sceneTargets";
 
 /** Trace label for how a command reached Airo. */
 function voiceTraceChannel(decision: VoiceRouteDecision | undefined): string {
@@ -590,105 +398,8 @@ function configRetryDelayMs(attempt: number): number {
   return Math.min(60_000, 1_000 * 2 ** Math.min(attempt, 6));
 }
 
-/** The live socket dropped after connecting and is trying again on its own. */
-function liveLinkDropped(status: string): boolean {
-  return status === "reconnecting" || status === "closed" || status === "error";
-}
-const CATALOG_DROP_EXIT_PX = 12;
-/** Synthetic pointer id for v2 scene moves driven by the camera hand. */
-const HAND_SCENE_POINTER_ID = -7;
-/** How long a hand cue (why a carry ended, nothing to grab) stays by the hand. */
-const HAND_CUE_MS = 2_600;
-const CATALOG_DROP_MIN_TRAVEL_PX = 24;
-const UNDO_TOAST_VISIBLE_MS = 6_000;
-/** Board changes one spoken request may make (a narrated flow of ~25 steps). */
-const MAX_PLAN_BOARD_CHANGES = 150;
-const AIRO_NOTICE_VISIBLE_MS = 6_000;
-/** Matches the router's answer window: after it, a reply needs "Airo" again. */
-const AIRO_QUESTION_VISIBLE_MS = 12_000;
-
-type DockGestureOutcome =
-  | {
-      type: "hover";
-      targetId: string;
-    }
-  | {
-      type: "activated";
-      targetId: string;
-      creationTool?: CreationToolId;
-      catalogBounds: {
-        left: number;
-        top: number;
-        right: number;
-        bottom: number;
-      };
-    };
-
-/**
- * The name of a board target id for the scoped voice pill: a legacy stroke's
- * label, or a v2 scene element's text (or its kind when blank).
- */
-function boardTargetLabel(state: BoardState, targetId: string): string {
-  const strokeLabel = state.strokes[targetId]?.annotation?.label?.trim();
-  if (strokeLabel) return strokeLabel;
-  const element = state.elements[targetId];
-  return element?.status === "active" ? sceneNodeLabel(element) : "";
-}
-
-function placementToolFromDockTarget(targetId: string): ObjectDockTool | null {
-  if (!targetId.startsWith("tool:")) {
-    return null;
-  }
-  const tool = targetId.slice("tool:".length) as ObjectDockTool;
-  return OBJECT_DOCK.some((entry) => entry.tool === tool) && isPlacementTool(tool)
-    ? tool
-    : null;
-}
-
-// ---- Voice gates -----------------------------------------------------------
-// A "gate" is an explicit, user-held addressing channel: while a gate is open
-// (or within its short grace window after closing), finalized speech routes
-// straight to the command pipeline without the "Airo" wake word. All gate
-// timing/routing rules live in VoiceCommandRouter + PalmVoiceGestureTracker +
-// HoldToEditTracker (unit-tested, React-free); the component only wires them.
-type VoiceGateUi =
-  | { mode: "ptt" }
-  | { mode: "scoped"; strokeId: string; label: string };
-
-function parseDiagramVisibilityIntent(text: string): "hide" | "show" | null {
-  const normalized = text
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}\s]/gu, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-  if (
-    /^(?:please )?hide (?:the )?(?:canvas|diagram)$/.test(normalized) ||
-    /^(?:please )?turn (?:the )?(?:canvas|diagram) off$/.test(normalized)
-  ) {
-    return "hide";
-  }
-  if (
-    /^(?:please )?(?:show|restore) (?:the )?(?:canvas|diagram)$/.test(normalized) ||
-    /^(?:please )?bring (?:the )?(?:canvas|diagram) back$/.test(normalized) ||
-    /^(?:please )?turn (?:the )?(?:canvas|diagram) on$/.test(normalized)
-  ) {
-    return "show";
-  }
-  return null;
-}
-
-/** Limits people can act on get plain words; anything else keeps its code for support. */
-function mediaUploadFailure(code: string): string {
-  if (code === "ASSET_QUOTA_EXCEEDED") return "This workspace has used its 2 GB for board images and videos. Delete boards you no longer need to free space.";
-  if (code === "RATE_LIMITED") return "That's a lot of uploads at once. Wait a minute, then add the rest.";
-  if (code === "BOARD_READ_ONLY_ROLE") return "Your role in this workspace can view boards but not add to them.";
-  return code ? `Media upload failed: ${code}` : "Media upload failed.";
-}
-
-/** The most board words listed for screen readers beside the canvas. */
-const BOARD_TEXT_LIST_LIMIT = 200;
-
-const EXPORTS_BLOCKED_MESSAGE = "Your workspace admin turned off downloading and copying boards.";
+/** The board says once per visit that the browser blocks the microphone; the button keeps saying it. */
+let blockedMicrophoneTold = false;
 
 export function AirboardPrototype({
   initialBoardSessionId,
@@ -851,29 +562,52 @@ export function AirboardPrototype({
   const cameraStreamRef = useRef<MediaStream | null>(null);
   const screenUnderlayStreamRef = useRef<MediaStream | null>(null);
   const screenUnderlayStartInProgressRef = useRef(false);
-  const labelInputRef = useRef<HTMLInputElement | null>(null);
   const intentCommandInputRef = useRef<HTMLTextAreaElement | null>(null);
-  const trackerRef = useRef<MediaPipeHandTracker | null>(null);
-  // Synchronous guard against a double-start race (state updates lag within a tick).
-  const cameraStartInProgressRef = useRef(false);
-  const pendingCameraConfidenceRestartRef = useRef(false);
-  // Flipped on unmount so an in-flight startCamera can release what it acquires.
+  const trackerRef = useRef<HandTracker | null>(null);
+  /** What the running tracker reports to; replaced on every render. */
+  const handTrackerCallbacksRef = useRef<HandTrackerCallbacks | null>(null);
+  /** Hand tracking that is still loading. A restarted camera takes it over, so there is never a second one. */
+  const trackerLoadRef = useRef<Promise<HandTracker> | null>(null);
+  /** The confidence the running or loading tracker was opened with; it can't change later. */
+  const trackerConfidenceRef = useRef<number | null>(null);
+  /**
+   * The camera start in flight. Stopping the camera or leaving the board clears
+   * it; that start then gives back what it still receives and changes nothing.
+   */
+  const cameraStartRef = useRef<symbol | null>(null);
+  // Flipped on unmount so an in-flight screen share can release what it acquires.
   const cameraMountedRef = useRef(true);
   // The latest sign-in token, so a voice reconnect after a token refresh
   // still gets a ticket.
   const latestAccessTokenRef = useRef<string | undefined>(effectiveAccessToken);
-  // Voice ended on its own in a way trying again can fix (it paused after a
-  // quiet stretch, or gave up reconnecting), so an open palm or the Airo
-  // power button brings it back. The ref serves callbacks; the state, labels.
-  const voiceDroppedRef = useRef(false);
-  const [voiceDropped, setVoiceDropped] = useState(false);
-  const markVoiceDropped = useCallback((dropped: boolean) => {
-    voiceDroppedRef.current = dropped;
-    setVoiceDropped(dropped);
+  // Voice ended on its own, until it runs again; `wakeable` when using the
+  // board brings it back. The ref serves callbacks; the state, labels.
+  const voiceEndRef = useRef<VoiceEnd | null>(null);
+  const [voiceEnd, setVoiceEndState] = useState<VoiceEnd | null>(null);
+  const setVoiceEnd = useCallback((end: VoiceEnd | null) => {
+    voiceEndRef.current = end;
+    setVoiceEndState(end);
   }, []);
   const startVoiceCommandRef = useRef<(() => void) | null>(null);
-  // Read by callbacks defined before the values they need.
-  const voiceOffReasonRef = useRef("");
+  const setMicrophoneMutedRef = useRef<((muted: boolean) => void) | null>(null);
+  // Read by callbacks defined before the values it is made of.
+  const microphoneRef = useRef<MicrophoneStatus | null>(null);
+  const microphoneButtonRef = useRef<HTMLButtonElement | null>(null);
+  /** When voice last came back because the board was used, so that same click doesn't mute it. */
+  const voiceWokenAtRef = useRef(-Infinity);
+  /** The voice fault already explained on the board; retries don't repeat it. */
+  const voiceFaultToldRef = useRef(false);
+  const voiceRetriesRef = useRef(0);
+  /** Voice belongs on this board, but its settings from the API haven't come through. */
+  const voiceAwaitsServiceRef = useRef(false);
+  const wakeWordHintsRef = useRef({ at: -Infinity, shown: 0 });
+  const inputMuteToldRef = useRef(false);
+  const onMutedElsewhereRef = useRef<(muted: boolean) => void>(() => undefined);
+  const {
+    muted: microphoneMuted,
+    isMuted: isMicrophoneMuted,
+    setMuted: setMicrophoneMuted,
+  } = useMicrophoneMute((muted) => onMutedElsewhereRef.current(muted));
   // False while another Airboard tab is the one in use: only one tab listens.
   const voiceOwnerRef = useRef(true);
   // What the board started on opening, so a failed camera can be retried.
@@ -907,18 +641,34 @@ export function AirboardPrototype({
   const speechSessionRef = useRef<ActiveSpeechSession | null>(null);
   const selectedSpeechModelRef = useRef("");
   const selectedSemanticIntentModelRef = useRef("");
-  const prepareIntentCommandRef = useRef<
-    ((text: string, voiceTurnId?: string) => PrepareIntentCommandResult) | null
-  >(null);
   const prepareIntentCommandWithSemanticRef = useRef<
     ((text: string, voiceTurnId?: string) => Promise<IntentPreparationOutcome>) | null
   >(null);
   const wakeCommandQueueRef = useRef<Promise<void>>(Promise.resolve());
+  /** Voice commands queued or running (see queueVoiceCommand). */
+  const wakeCommandQueuePendingRef = useRef(0);
+  /** Planner requests the normal path is awaiting. */
+  const semanticPlannerInFlightRef = useRef(0);
+  const semanticSpeculationRef = useRef<SemanticSpeculation<SemanticIntentResolution> | null>(null);
+  if (semanticSpeculationRef.current === null) {
+    semanticSpeculationRef.current = new SemanticSpeculation<SemanticIntentResolution>();
+  }
+  const speculateHeldVoiceCommandRef = useRef<(() => void) | null>(null);
+  const planSpokenSentenceRef = useRef<() => void>(() => undefined);
+  /** The turn of the latest final transcript (see noteVoiceInterim). */
+  const lastFinalTurnRef = useRef<string | undefined>(undefined);
+  /** Finals heard so far; names a turn the speech service did not number. */
+  const finalsHeardRef = useRef(0);
+  const voiceSessionNumberRef = useRef(0);
+  /** The AI calls started while a sentence was still being spoken. */
+  const plannedAheadRef = useRef<{ voiceTurnId: string; commands: string[] }>({
+    voiceTurnId: "",
+    commands: [],
+  });
   const semanticIntentConfigRef = useRef<SemanticIntentConfig | null>(null);
   const semanticIntentRequestIdRef = useRef(0);
   const pendingSemanticClarificationRef =
     useRef<PendingSemanticClarification | null>(null);
-  const selectedAnnotationIdsRef = useRef<string[]>([]);
   const voiceCorrectionPendingRef = useRef<{
     heard: string;
     suggested: string;
@@ -929,27 +679,84 @@ export function AirboardPrototype({
   // constructed once and stable across renders.
   const voiceRouterRef = useRef<VoiceCommandRouter | null>(null);
   if (voiceRouterRef.current === null) {
-    voiceRouterRef.current = new VoiceCommandRouter();
+    voiceRouterRef.current = new VoiceCommandRouter({ liveDrawing: () => liveDrawingOnRef.current });
   }
   const voiceRouter = voiceRouterRef.current;
   const runVoiceDecisionRef = useRef<
-    ((decision: VoiceRouteDecision, metadata: VoiceDecisionMetadata) => void) | null
+    | ((
+        decision: VoiceRouteDecision,
+        metadata: VoiceDecisionMetadata,
+        flushInfo?: VoiceCoalescerFlushInfo,
+      ) => void)
+    | null
   >(null);
+  // Live drawing (liveDraft/liveDrawing.ts) shows a command while it is being
+  // spoken. Its drafts are only ever on screen, never in boardRef.
+  const liveDrawingOnRef = useRef(false);
+  const liveDrawingRef = useRef<LiveDrawing | null>(null);
+  const liveDraftEnvRef = useRef<(() => LiveDraftEnv) | null>(null);
+  const liveFrameRef = useRef<number | null>(null);
+  const renderRef = useRef<() => void>(() => undefined);
+  /**
+   * What the command that is running reuses from its draft. Set only while the
+   * preparer's synchronous part runs, so nothing else on the board picks it up.
+   */
+  const commandDraftRef = useRef<(DraftCommit & { newId: () => string }) | null>(null);
+  const paintedWithoutDraftsRef = useRef(false);
+  const newElementId = useCallback(
+    () => commandDraftRef.current?.newId() ?? crypto.randomUUID(),
+    [],
+  );
+  /** The command to run for what was heard, with common mishearings mended. */
+  const heardVoiceCommand = (command: string) =>
+    liveDrawingOnRef.current ? commandForHeardSpeech(command) : command;
   const heldVoiceMetaRef = useRef<VoiceDecisionMetadata | null>(null);
   const incomingVoiceMetaRef = useRef<VoiceDecisionMetadata | null>(null);
   const voiceCoalescerRef = useRef<VoiceCommandCoalescer | null>(null);
   if (voiceCoalescerRef.current === null) {
     voiceCoalescerRef.current = new VoiceCommandCoalescer({
-      onFlush: (decision) => {
+      onFlush: (decision, flushInfo) => {
         const metadata = heldVoiceMetaRef.current ?? incomingVoiceMetaRef.current ?? {
           engine: "realtime",
         };
         heldVoiceMetaRef.current = null;
-        runVoiceDecisionRef.current?.(decision, metadata);
+        if (metadata.draftKey) liveDrawingRef.current?.release(metadata.draftKey);
+        runVoiceDecisionRef.current?.(decision, metadata, flushInfo);
       },
+      // The held command's metadata is recorded right after push() returns,
+      // so the speculative planner call starts on the next microtask.
+      onHold: () => {
+        queueMicrotask(() => speculateHeldVoiceCommandRef.current?.());
+      },
+      flushImmediately: (decision) =>
+        isCompleteLocalEditCommand(heardVoiceCommand(decision.command)),
+      continuesHeldCommand: (held, text, verdict) =>
+        liveDrawingOnRef.current
+          ? liveDrawingRef.current!.continues(held, text, verdict)
+          : verdict === "joins",
+      liveDrawing: () => liveDrawingOnRef.current,
     });
   }
   const voiceCoalescer = voiceCoalescerRef.current;
+  if (liveDrawingRef.current === null) {
+    liveDrawingRef.current = new LiveDrawing({
+      base: () => ({ board: boardRef.current, selectedIds: selectedElementIdsRef.current }),
+      env: () => liveDraftEnvRef.current!(),
+      peek: (transcript) => voiceRouter.peek(transcript),
+      previewContinuation: (transcript, decision) =>
+        voiceCoalescer.previewContinuation(transcript, decision),
+      repaint: () => renderRef.current(),
+      now: () => Date.now(),
+      setTimer: (callback, ms) => window.setTimeout(callback, ms),
+      clearTimer: (handle) => window.clearTimeout(handle as number),
+    });
+  }
+  const liveDrawing = liveDrawingRef.current;
+  /** Live drawing, unless it is off or there is no visible board to draw on. */
+  const activeLiveDrawing = useCallback(
+    () => (liveDrawingOnRef.current && diagramVisibleRef.current ? liveDrawing : null),
+    [liveDrawing],
+  );
   const palmVoiceGestureTrackerRef = useRef<PalmVoiceGestureTracker | null>(null);
   if (palmVoiceGestureTrackerRef.current === null) {
     palmVoiceGestureTrackerRef.current = new PalmVoiceGestureTracker();
@@ -1013,7 +820,6 @@ export function AirboardPrototype({
    * grab (see settleHandSceneMove); the next hand movement picks it up again.
    */
   const handSceneMoveResumeRef = useRef<string | null>(null);
-  const gesturePathRef = useRef<StrokePoint[]>([]);
   const lastGesturePointerRef = useRef<{ x: number; y: number } | null>(null);
   const lastGesturePointerAtRef = useRef(0);
   /**
@@ -1031,14 +837,12 @@ export function AirboardPrototype({
    */
   const voiceAddressedByRef = useRef<{ addressedBy: SemanticIntentAddressedBy | undefined } | null>(null);
   const currentPointingRef = useRef<(() => SpeechPointing | null) | null>(null);
+  const peekVoiceReferenceRef = useRef<(() => VoiceReference) | null>(null);
   const undoRedoRef = useRef<{ undo: (count: number) => void; redo: (count: number) => void } | null>(null);
-  const executeSceneIntentRef = useRef<((intent: BoardSceneIntent) => SceneIntentExecutionResult) | null>(null);
   const frameBoardBoundsRef = useRef<((bounds: { x: number; y: number; width: number; height: number }) => void) | null>(null);
-  const activeEraseAffectedStrokeIdsRef = useRef<Set<string>>(new Set());
   const undoStackRef = useRef<UndoAction[]>([]);
   const sceneRedoStackRef = useRef<UndoAction[]>([]);
   const objectInteractionRef = useRef<ObjectInteraction | null>(null);
-  const objectInteractionInitialStateRef = useRef<BoardState | null>(null);
   const cameraGrabActiveRef = useRef(false);
   const cameraPlacementActiveRef = useRef(false);
   const cameraPlacementArmedToolRef = useRef<ObjectDockTool | null>(null);
@@ -1047,7 +851,7 @@ export function AirboardPrototype({
    * snapshot object is replaced, never mutated, on every manipulation frame,
    * so a voice turn can keep the one it read when speech started and resolve
    * it later with `resolveHandPointing` (./handPointing). `targetIds` holds
-   * legacy stroke ids and v2 scene element ids alike.
+   * scene element ids.
    */
   const handPointingRecorderRef = useRef(new HandPointingRecorder());
   const handPointingSnapshotRef = useRef<HandPointingSnapshot>(
@@ -1079,8 +883,7 @@ export function AirboardPrototype({
     attempt: number;
     timer: ReturnType<typeof setTimeout> | null;
     stableTimer: ReturnType<typeof setTimeout> | null;
-    pending: boolean;
-  }>({ attempt: 0, timer: null, stableTimer: null, pending: false });
+  }>({ attempt: 0, timer: null, stableTimer: null });
   const startCameraRef = useRef<(() => Promise<void>) | null>(null);
   const recoverCameraRef = useRef<((reason: CameraRecoveryReason) => void) | null>(null);
   const shortcutsActiveRef = useRef(false);
@@ -1098,8 +901,6 @@ export function AirboardPrototype({
   const [activeCreationTool, setActiveCreationTool] = useState<CreationToolId>("move");
   const activeCreationToolRef = useRef<CreationToolId>("move");
   const [temporaryHandActive, setTemporaryHandActive] = useState(false);
-  const [selectedAnnotationId, setSelectedAnnotationId] = useState<string | null>(null);
-  const [selectedAnnotationIds, setSelectedAnnotationIds] = useState<string[]>([]);
   const [selectedElementId, setSelectedElementId] = useState<string | null>(null);
   const [selectedElementIds, setSelectedElementIds] = useState<string[]>([]);
   const selectedElementIdsRef = useRef<string[]>([]);
@@ -1108,10 +909,10 @@ export function AirboardPrototype({
    * typed commands made (RGB-039). Every snapshot and every staleness check
    * uses this same list, so a selected shape never looks like a change.
    */
-  const currentSemanticSelectionIds = useCallback(() => [
-    ...selectedAnnotationIdsRef.current,
-    ...selectedElementIdsRef.current.filter((id) => isSceneOnlyElement(boardRef.current, id)),
-  ], []);
+  const currentSemanticSelectionIds = useCallback(
+    () => selectedElementIdsRef.current.filter((id) => isActiveElement(boardRef.current, id)),
+    [],
+  );
   const [hoverElementId, setHoverElementId] = useState<string | null>(null);
   const [editingElementId, setEditingElementId] = useState<string | null>(null);
   const [sceneRenderVersion, setSceneRenderVersion] = useState(0);
@@ -1128,10 +929,7 @@ export function AirboardPrototype({
   } | null>(null);
   const pendingMediaPointRef = useRef<AnnotationPoint | null>(null);
   const pendingMediaReplaceIdRef = useRef<string | null>(null);
-  const [hoverStrokeId, setHoverStrokeId] = useState<string | null>(null);
-  const [ghostAnnotation, setGhostAnnotation] = useState<AnnotationRenderObject | null>(null);
-  const [ghostAnnotations, setGhostAnnotations] = useState<AnnotationRenderObject[]>([]);
-  const [alignmentGuides, setAlignmentGuides] = useState<AlignmentGuide[]>([]);
+  const [ghostElement, setGhostElement] = useState<BoardSceneElement | null>(null);
   const [objectGestureState, setObjectGestureState] = useState<ObjectGestureState>("hover");
   const [intentCommandText, setIntentCommandText] = useState("");
   const [commandFeedback, setCommandFeedback] = useState(
@@ -1271,7 +1069,12 @@ export function AirboardPrototype({
   const titleCancelPendingRef = useRef(false);
   const titleCommitInFlightRef = useRef(false);
   const [speechSupported, setSpeechSupported] = useState(false);
-  const [speechArmed, setSpeechArmed] = useState(false);
+  const [voiceLink, setVoiceLink] = useState<VoiceLink>("off");
+  const [audioHeld, setAudioHeld] = useState(false);
+  /** The computer itself has muted the microphone. */
+  const [inputMuted, setInputMuted] = useState(false);
+  // The browser asked for the microphone, and the answer was not yes.
+  const [microphoneDeclined, setMicrophoneDeclined] = useState(false);
   const [microphonePermission, setMicrophonePermission] =
     useState<MediaPermissionState>("unsupported");
   const [cameraPermission, setCameraPermission] =
@@ -1279,12 +1082,23 @@ export function AirboardPrototype({
   const [speechEngine, setSpeechEngine] = useState<SpeechEngine>("loading");
   const [realtimeTranscriptionConfig, setRealtimeTranscriptionConfig] =
     useState<RealtimeTranscriptionConfig | null>(null);
+  const voiceConfigLoadedAtRef = useRef(0);
+  /** The newest load of that config; null once it has failed. */
+  const voiceConfigLoadRef = useRef<Promise<RealtimeTranscriptionConfig | null>>(Promise.resolve(null));
+  const liveDrawingOn = useMemo(
+    () => liveDrawingEnabled(realtimeTranscriptionConfig),
+    [realtimeTranscriptionConfig],
+  );
+  liveDrawingOnRef.current = liveDrawingOn;
+  useEffect(() => {
+    if (!liveDrawingOn) liveDrawing.reset();
+  }, [liveDrawing, liveDrawingOn]);
   const [speechHeardText, setSpeechHeardText] = useState("");
+  /** The part of it that is a command, shown over the board. */
+  const [heardCommandText, setHeardCommandText] = useState("");
   const [speechRecognitionStatus, setSpeechRecognitionStatus] =
     useState<SpeechRecognitionStatus>("idle");
   const speechRecognitionStatusRef = useRef<SpeechRecognitionStatus>("idle");
-  const [labelDraft, setLabelDraft] = useState("");
-  const [editingAnnotationId, setEditingAnnotationId] = useState<string | null>(null);
   const [strokeColor] = useState("#111827");
   const [strokeThickness] = useState(3);
   const [frictionPreset] = useState<FrictionPreset>("balanced");
@@ -1294,9 +1108,6 @@ export function AirboardPrototype({
   useEffect(() => {
     if (!titleEditing) setTitleDraft(boardTitle);
   }, [boardTitle, titleEditing]);
-  useEffect(() => {
-    selectedAnnotationIdsRef.current = selectedAnnotationIds;
-  }, [selectedAnnotationIds]);
   useEffect(() => {
     selectedElementIdsRef.current = selectedElementIds;
   }, [selectedElementIds]);
@@ -1311,12 +1122,9 @@ export function AirboardPrototype({
     : null;
   // Screen readers can't see the canvas: they hear what is selected, and can
   // read the board's words in a list beside it.
-  const selectedAnnotationStroke = selectedAnnotationId ? boardRef.current.strokes[selectedAnnotationId] : undefined;
   const selectionAnnouncement = selectedSceneElement
     ? `Selected “${sceneElementReferenceLabel(selectedSceneElement)}”.`
-    : selectedAnnotationStroke
-      ? `Selected “${selectedAnnotationStroke.annotation?.label?.trim() || selectedAnnotationStroke.annotation?.type || "drawing"}”.`
-      : "";
+    : "";
   const boardTextForScreenReaders = useMemo(
     () => boardPreview(boardRef.current).text.slice(0, BOARD_TEXT_LIST_LIMIT),
     // sceneRenderVersion is the trigger: the board itself lives in a ref.
@@ -1412,23 +1220,39 @@ export function AirboardPrototype({
   const [airoSounds, setAiroSounds] = useState(true);
   useEffect(() => setAiroSounds(airoSoundsEnabled()), []);
   const [airoNotice, setAiroNotice] = useState<
-    { id: number; tone: "warning" | "question"; detail: string } | null
+    { id: number; tone: "warning" | "question" | "info"; detail: string; cannotHear?: boolean } | null
   >(null);
   const airoNoticeSequenceRef = useRef(0);
   const showAiroNotice = useCallback(
-    (notice: { tone: "warning" | "question"; detail: string }) => {
+    (notice: { tone: "warning" | "question" | "info"; detail: string }) => {
       airoNoticeSequenceRef.current += 1;
       setAiroNotice({ id: airoNoticeSequenceRef.current, ...notice });
     },
     [],
   );
   useEffect(() => {
-    if (!airoNotice) return;
+    // "Airo can't hear you" is true until something changes it.
+    if (!airoNotice || airoNotice.cannotHear) return;
     const timer = window.setTimeout(() => {
       setAiroNotice((current) => (current?.id === airoNotice.id ? null : current));
-    }, airoNotice.tone === "question" ? AIRO_QUESTION_VISIBLE_MS : AIRO_NOTICE_VISIBLE_MS);
+    }, Math.max(
+      airoNotice.tone === "question" ? AIRO_QUESTION_VISIBLE_MS : AIRO_NOTICE_VISIBLE_MS,
+      airoNotice.detail.length * AIRO_NOTICE_MS_PER_CHARACTER,
+    ));
     return () => window.clearTimeout(timer);
   }, [airoNotice]);
+  /** Airo cannot hear anyone: said once, and on screen until it can again. */
+  const showCannotHear = useCallback((detail: string) => {
+    setAiroNotice((current) => {
+      if (current?.cannotHear) return current;
+      airoNoticeSequenceRef.current += 1;
+      return { id: airoNoticeSequenceRef.current, tone: "warning", detail, cannotHear: true };
+    });
+  }, []);
+  const clearCannotHear = useCallback(
+    () => setAiroNotice((current) => (current?.cannotHear ? null : current)),
+    [],
+  );
   const finishOnboarding = useCallback(() => {
     setOnboardingVisible(false);
     try {
@@ -1445,7 +1269,8 @@ export function AirboardPrototype({
         // The first change made by any means ends the first-run card.
         finishOnboarding();
         setUndoToast({ id: nextEntry.id, detail: entry.detail });
-        setAiroNotice(null);
+        // "Airo can't hear you" stays until it can.
+        setAiroNotice((current) => (current?.cannotHear ? current : null));
       }
       setCopilotActivity((current) => {
         const previous = current[current.length - 1];
@@ -1488,10 +1313,12 @@ export function AirboardPrototype({
       });
     };
     refresh();
+    const stopWatching = watchMediaPermissions(refresh);
     window.addEventListener("focus", refresh);
     document.addEventListener("visibilitychange", refresh);
     return () => {
       cancelled = true;
+      stopWatching();
       window.removeEventListener("focus", refresh);
       document.removeEventListener("visibilitychange", refresh);
     };
@@ -1500,28 +1327,37 @@ export function AirboardPrototype({
     cameraStatus === "starting" ||
     cameraStatus === "tracker_loading" ||
     cameraStatus === "active";
-  const render = useCallback(() => {
+  const render = useCallback((withDrafts: boolean = true) => {
     const canvas = canvasRef.current;
     if (!canvas) {
       return;
     }
 
-    renderBoard(canvas, boardRef.current, {
+    // The real board, with what is being spoken drawn over it. A command that
+    // is just being applied paints after each of its changes, all before the
+    // next frame: working its draft out again each time could take seconds.
+    const applying = commandDraftRef.current !== null;
+    if (applying) paintedWithoutDraftsRef.current = true;
+    const live =
+      withDrafts && !applying ? liveDrawing.view(boardRef.current, prefersReducedMotion()) : null;
+    if (liveDrawing.moving() && liveFrameRef.current === null) {
+      liveFrameRef.current = requestAnimationFrame(() => {
+        liveFrameRef.current = null;
+        renderRef.current();
+      });
+    }
+    renderBoard(canvas, live?.board ?? boardRef.current, {
+      ...(live ? { elementOpacity: live.opacity } : {}),
       view: boardViewportRef.current,
       // Lightboard content sits on DOM layers (camera underlay + scrim), so
       // the canvas itself stays transparent there.
       background: boardTheme === "lightboard" ? "transparent" : "white",
       theme: boardTheme,
-      selectedStrokeId: selectedAnnotationId,
-      selectedStrokeIds: selectedAnnotationIds,
-      hoverStrokeId,
       selectedElementId,
       selectedElementIds,
       hoverElementId,
       resolvedImages: resolvedSceneImagesRef.current,
-      ghostAnnotation,
-      ghostAnnotations,
-      alignmentGuides,
+      ghostElement,
       contrastPlates:
         boardTheme === "lightboard" &&
         localContrastPlatesEnabled &&
@@ -1530,19 +1366,24 @@ export function AirboardPrototype({
           : null,
     });
   }, [
-    alignmentGuides,
     boardTheme,
-    ghostAnnotation,
-    ghostAnnotations,
-    hoverStrokeId,
+    ghostElement,
     hoverElementId,
+    liveDrawing,
     localContrastPlatesEnabled,
     screenUnderlayStatus,
-    selectedAnnotationId,
-    selectedAnnotationIds,
     selectedElementId,
     selectedElementIds,
   ]);
+  renderRef.current = render;
+  useEffect(
+    () => () => {
+      liveDrawing.reset();
+      if (liveFrameRef.current !== null) cancelAnimationFrame(liveFrameRef.current);
+      liveFrameRef.current = null;
+    },
+    [liveDrawing],
+  );
 
   // Board media lives in a private bucket. Resolve authenticated blobs into
   // canvas-safe image sources and retain them until their scene references go
@@ -1680,7 +1521,6 @@ export function AirboardPrototype({
     const hash = JSON.stringify({
       sceneVersion: snapshot.sceneVersion,
       elements: snapshot.elements,
-      strokes: snapshot.strokes,
       eraseActions: snapshot.eraseActions,
       clearedAt: snapshot.clearedAt,
     });
@@ -1737,7 +1577,7 @@ export function AirboardPrototype({
   const refreshRealtimeSpeechKeyterms = useCallback(
     (
       state: BoardState = boardRef.current,
-      selectedIds: readonly string[] = selectedAnnotationIdsRef.current,
+      selectedIds: readonly string[] = [],
     ) => {
       const session = speechSessionRef.current;
       if (session && "updateKeyterms" in session) {
@@ -1750,7 +1590,7 @@ export function AirboardPrototype({
   const applyLocalEvent = useCallback(
     (event: BoardEvent) => {
       boardRef.current = applyBoardEvent(boardRef.current, event);
-      if (event.type.startsWith("element.") || event.type.startsWith("stroke.") || event.type === "board.cleared") {
+      if (event.type.startsWith("element.") || event.type === "board.cleared") {
         setSceneRenderVersion((version) => version + 1);
       }
       appendBoundedBoardEvents(boardEventLogRef.current, [event]);
@@ -1775,7 +1615,7 @@ export function AirboardPrototype({
   const applyRemoteEvent = useCallback(
     (event: BoardEvent) => {
       boardRef.current = applyBoardEvent(boardRef.current, event);
-      if (event.type.startsWith("element.") || event.type.startsWith("stroke.") || event.type === "board.cleared") {
+      if (event.type.startsWith("element.") || event.type === "board.cleared") {
         setSceneRenderVersion((version) => version + 1);
       }
       appendBoundedBoardEvents(boardEventLogRef.current, [event]);
@@ -1802,10 +1642,9 @@ export function AirboardPrototype({
   const applyResyncedBoard = useCallback(
     (state: BoardState) => {
       boardRef.current = state;
+      liveDrawing.reset();
       sceneRedoStackRef.current = [];
       undoStackRef.current = [];
-      setSelectedAnnotationId(null);
-      setSelectedAnnotationIds([]);
       setSelectedElementId(null);
       setSelectedElementIds([]);
       setEditingElementId(null);
@@ -1814,7 +1653,7 @@ export function AirboardPrototype({
       render();
       schedulePersistentSnapshot(state);
     },
-    [refreshRealtimeSpeechKeyterms, render, schedulePersistentSnapshot],
+    [liveDrawing, refreshRealtimeSpeechKeyterms, render, schedulePersistentSnapshot],
   );
   const applyResyncedBoardRef = useRef(applyResyncedBoard);
   useEffect(() => {
@@ -1826,11 +1665,11 @@ export function AirboardPrototype({
 
   const selectSceneElements = useCallback((ids: string[], primary = ids.at(-1) ?? null) => {
     const activeIds = ids.filter((id) => boardRef.current.elements[id]?.status === "active");
+    // At once, not after the next render: the next step of the same command,
+    // and the next draft, act on what this one selected.
+    selectedElementIdsRef.current = activeIds;
     setSelectedElementIds(activeIds);
     setSelectedElementId(primary && activeIds.includes(primary) ? primary : activeIds.at(-1) ?? null);
-    setSelectedAnnotationId(null);
-    setSelectedAnnotationIds([]);
-    setEditingAnnotationId(null);
   }, []);
 
   const patchSceneElement = useCallback(
@@ -1867,127 +1706,52 @@ export function AirboardPrototype({
     [applyLocalEvent],
   );
 
-  const patchSceneElements = useCallback(
-    (
-      changes: readonly { elementId: string; patches: BoardElementPatchOperation[] }[],
-      options: { recordHistory?: boolean } = {},
-    ) => {
-      const combined = new Map<string, BoardElementPatchOperation[]>();
-      for (const change of changes) {
-        if (change.patches.length === 0) continue;
-        combined.set(change.elementId, [
-          ...(combined.get(change.elementId) ?? []),
-          ...change.patches,
-        ]);
-      }
-      const entries = [...combined].flatMap(([elementId, patches]) => {
-        const element = boardRef.current.elements[elementId];
-        if (!element) return [];
-        return [{ elementId, patches, inversePatches: invertBoardElementPatches(element, patches) }];
-      });
-      if (entries.length === 0) return;
-      if (options.recordHistory !== false) {
-        const inverseEntries = entries.flatMap(({ elementId, inversePatches }) =>
-          inversePatches.length > 0 ? [{ elementId, inversePatches }] : [],
-        );
-        if (inverseEntries.length > 0) {
-          undoStackRef.current.push({ type: "scene_batch", entries: inverseEntries });
+  const sceneCreationDefaultsRef = useRef({ creatorId: accountUserId, stampEmoji: selectedStampEmoji });
+  sceneCreationDefaultsRef.current = { creatorId: accountUserId, stampEmoji: selectedStampEmoji };
+  // Every change to scene elements, on the live board. Live drawing runs the
+  // same code on a scratch copy (see scene/sceneMutations.ts).
+  const sceneMutations = useMemo(
+    () =>
+      createSceneMutations({
+        board: () => boardRef.current,
+        apply: applyLocalEvent,
+        boardSessionId: () => boardSessionIdRef.current,
+        creatorId: () => sceneCreationDefaultsRef.current.creatorId,
+        newId: newElementId,
+        selectedIds: () => selectedElementIdsRef.current,
+        select: selectSceneElements,
+        recordUndo: (entry) => {
+          undoStackRef.current.push(entry);
           sceneRedoStackRef.current = [];
-        }
-      }
-      for (const { elementId, patches } of entries) {
-        const element = boardRef.current.elements[elementId];
-        if (!element) continue;
-        applyLocalEvent({
-          ...createEventEnvelope({
-            boardSessionId: boardSessionIdRef.current,
-            actorParticipantId: PARTICIPANT_ID,
-          }),
-          type: "element.patched",
-          elementId,
-          patches,
-          baseRevision: element.revision,
-        });
-      }
-    },
-    [applyLocalEvent],
+        },
+        undoDepth: () => undoStackRef.current.length,
+        foldUndo: (depth, entry) => {
+          undoStackRef.current.splice(depth);
+          undoStackRef.current.push(entry);
+          sceneRedoStackRef.current = [];
+        },
+        stampEmoji: () => sceneCreationDefaultsRef.current.stampEmoji,
+        pendingTableSize: () => pendingTableSizeRef.current,
+        onCreated: (element, { edit }) => {
+          if (edit) setEditingElementId(element.id);
+          setActiveCreationTool("move");
+          activeCreationToolRef.current = "move";
+          setActiveObjectTool("select");
+          setCommandFeedback(`${sceneElementKindLabel(element.kind)} added.`);
+        },
+        onDeleted: (elementIds) => {
+          setEditingElementId((current) => current && elementIds.includes(current) ? null : current);
+        },
+      }),
+    [applyLocalEvent, newElementId, selectSceneElements],
   );
-
-  const applySceneElementLifecycle = useCallback(
-    (elementId: string, type: "element.deleted" | "element.restored") => {
-      const element = boardRef.current.elements[elementId];
-      if (!element) return;
-      if (type === "element.deleted") {
-        if (element.kind === "section") {
-          patchSceneElements(
-            element.memberIds.flatMap((memberId) => {
-              const member = boardRef.current.elements[memberId];
-              return member?.status === "active" && member.sectionId === element.id
-                ? [{
-                    elementId: member.id,
-                    patches: [{ op: "field.unset" as const, path: ["sectionId"] }],
-                  }]
-                : [];
-            }),
-            { recordHistory: false },
-          );
-        } else if (element.sectionId) {
-          const section = boardRef.current.elements[element.sectionId];
-          if (section?.kind === "section" && section.status === "active") {
-            patchSceneElements([{
-              elementId: section.id,
-              patches: [{
-                op: "field.set",
-                path: ["memberIds"],
-                value: section.memberIds.filter((id) => id !== element.id),
-              }],
-            }], { recordHistory: false });
-          }
-        }
-      }
-      applyLocalEvent({
-        ...createEventEnvelope({
-          boardSessionId: boardSessionIdRef.current,
-          actorParticipantId: PARTICIPANT_ID,
-        }),
-        type,
-        elementId,
-      });
-      if (type === "element.restored") {
-        if (element.kind === "section") {
-          patchSceneElements(
-            element.memberIds.flatMap((memberId) => {
-              const member = boardRef.current.elements[memberId];
-              return member?.status === "active" && !member.sectionId
-                ? [{
-                    elementId: member.id,
-                    patches: [{
-                      op: "field.set" as const,
-                      path: ["sectionId"],
-                      value: element.id,
-                    }],
-                  }]
-                : [];
-            }),
-            { recordHistory: false },
-          );
-        } else if (element.sectionId) {
-          const section = boardRef.current.elements[element.sectionId];
-          if (section?.kind === "section" && section.status === "active") {
-            patchSceneElements([{
-              elementId: section.id,
-              patches: [{
-                op: "field.set",
-                path: ["memberIds"],
-                value: [...new Set([...section.memberIds, element.id])],
-              }],
-            }], { recordHistory: false });
-          }
-        }
-      }
-    },
-    [applyLocalEvent, patchSceneElements],
-  );
+  const {
+    patchElements: patchSceneElements,
+    applyLifecycle: applySceneElementLifecycle,
+    deleteElements: deleteSceneElementsAsBatch,
+    commitElement: commitSceneElement,
+    createAtPoint: createSceneElementAtPoint,
+  } = sceneMutations;
 
   const deleteSceneElement = useCallback(
     (elementId: string) => {
@@ -2004,37 +1768,6 @@ export function AirboardPrototype({
       if (editingElementId === elementId) setEditingElementId(null);
     },
     [applySceneElementLifecycle, editingElementId, selectSceneElements],
-  );
-
-  const deleteSceneElementsAsBatch = useCallback(
-    (elementIds: readonly string[]) => {
-      const activeIds = [...new Set(elementIds)].filter(
-        (id) => {
-          const element = boardRef.current.elements[id];
-          return Boolean(
-            element?.status === "active" &&
-            !sceneElementLockedForMutation(boardRef.current, element),
-          );
-        },
-      );
-      if (activeIds.length === 0) return [];
-      const selectionBefore = [...selectedElementIdsRef.current];
-      const selectionAfter = selectionBefore.filter((id) => !activeIds.includes(id));
-      undoStackRef.current.push({
-        type: "scene_deleted_batch",
-        elementIds: activeIds,
-        selectionBefore,
-        selectionAfter,
-      });
-      sceneRedoStackRef.current = [];
-      for (const elementId of activeIds) {
-        applySceneElementLifecycle(elementId, "element.deleted");
-      }
-      selectSceneElements(selectionAfter);
-      setEditingElementId((current) => current && activeIds.includes(current) ? null : current);
-      return activeIds;
-    },
-    [applySceneElementLifecycle, selectSceneElements],
   );
 
   const deleteSectionWithContents = useCallback(
@@ -2060,142 +1793,6 @@ export function AirboardPrototype({
       );
     },
     [],
-  );
-
-  const commitSceneElement = useCallback(
-    (draft: BoardSceneElement, options: { edit?: boolean; select?: boolean } = {}) => {
-      const zIndex = Object.values(boardRef.current.elements).reduce(
-        (maximum, element) => Math.max(maximum, element.zIndex),
-        0,
-      ) + 1;
-      let element = {
-        ...draft,
-        boardId: boardSessionIdRef.current,
-        zIndex,
-      } as BoardSceneElement;
-      const containingSection = element.kind === "section"
-        ? undefined
-        : Object.values(boardRef.current.elements)
-          .filter(
-            (candidate): candidate is Extract<BoardSceneElement, { kind: "section" }> =>
-              candidate.kind === "section" &&
-              candidate.status === "active" &&
-              candidate.visible &&
-              sceneElementFitsInside(element, candidate),
-          )
-          .sort((a, b) => b.zIndex - a.zIndex)[0];
-      if (containingSection) {
-        element = { ...element, sectionId: containingSection.id } as BoardSceneElement;
-      }
-      undoStackRef.current.push({ type: "scene_created", elementId: element.id });
-      sceneRedoStackRef.current = [];
-      applyLocalEvent({
-        ...createEventEnvelope({
-          boardSessionId: boardSessionIdRef.current,
-          actorParticipantId: PARTICIPANT_ID,
-        }),
-        type: "element.created",
-        element,
-      });
-      if (containingSection) {
-        patchSceneElements([{
-          elementId: containingSection.id,
-          patches: [{
-            op: "field.set",
-            path: ["memberIds"],
-            value: [...new Set([...containingSection.memberIds, element.id])],
-          }],
-        }], { recordHistory: false });
-      }
-      if (options.select !== false) selectSceneElements([element.id], element.id);
-      if (options.edit) setEditingElementId(element.id);
-      setActiveCreationTool("move");
-      activeCreationToolRef.current = "move";
-      setActiveObjectTool("select");
-      setCommandFeedback(`${sceneElementKindLabel(element.kind)} added.`);
-      return element;
-    },
-    [applyLocalEvent, patchSceneElements, selectSceneElements],
-  );
-
-  const commitSceneElementsAsBatch = useCallback(
-    (
-      drafts: readonly BoardSceneElement[],
-      options: { select?: boolean } = {},
-    ) => {
-      if (drafts.length === 0) return [];
-      const selectionBefore = [...selectedElementIdsRef.current];
-      const historyStart = undoStackRef.current.length;
-      const created = drafts.map((draft) => commitSceneElement(draft, { select: false }));
-      const elementIds = created.map(({ id }) => id);
-      const selectionAfter = options.select === false ? selectionBefore : elementIds;
-      undoStackRef.current.splice(historyStart);
-      undoStackRef.current.push({
-        type: "scene_created_batch",
-        elementIds,
-        selectionBefore,
-        selectionAfter,
-      });
-      sceneRedoStackRef.current = [];
-      const last = created.at(-1);
-      if (last && options.select !== false) selectSceneElements(elementIds, last.id);
-      return created;
-    },
-    [commitSceneElement, selectSceneElements],
-  );
-
-  const createSceneElementAtPoint = useCallback(
-    (
-      tool: CreationToolId,
-      point: AnnotationPoint,
-      options: {
-        table?: { rows: number; columns: number };
-        label?: string;
-        language?: CodeLanguage;
-        /** Shift away from existing elements, trying this direction first. */
-        avoidOverlap?: SceneIntentPlacementDirection;
-        /** Open the on-canvas text editor; commands leave focus in the Airo field. */
-        edit?: boolean;
-        /** Attached ends for a connector placed between shapes. */
-        connector?: NonNullable<SceneCreationOptions["connector"]>;
-      } = {},
-    ) => {
-      const { avoidOverlap, edit = true, ...creationOptions } = options;
-      const attachmentTarget = tool === "stamp" || tool === "insert:face-stamp"
-        ? findSceneElementAtPoint(boardRef.current, point)
-        : null;
-      const drafted = createSceneElementForTool(tool, {
-        boardId: boardSessionIdRef.current,
-        ...(accountUserId ? { creatorId: accountUserId } : {}),
-        point,
-        stampEmoji: selectedStampEmoji,
-        ...(tool === "table" && !creationOptions.table ? { table: pendingTableSizeRef.current } : {}),
-        ...creationOptions,
-      });
-      if (!drafted) return null;
-      const element = avoidOverlap && OPEN_SPOT_KINDS.has(drafted.kind)
-        ? { ...drafted, transform: openSceneTransform(boardRef.current, drafted.transform, avoidOverlap) }
-        : drafted;
-      const created = commitSceneElement(element, {
-        edit: edit && ["sticky", "shape", "text", "code_block", "mind_map_node"].includes(element.kind),
-      });
-      if (created.kind === "stamp" && attachmentTarget && attachmentTarget.id !== created.id) {
-        const cellId = attachmentTarget.kind === "table"
-          ? tableCellIdAtPoint(attachmentTarget, point)
-          : null;
-        patchSceneElements([{
-          elementId: created.id,
-          patches: [{
-            op: "attachment.changed",
-            attachment: cellId
-              ? { kind: "table_cell", tableId: attachmentTarget.id, cellId }
-              : { kind: "element", elementId: attachmentTarget.id, anchor: "auto" },
-          }],
-        }], { recordHistory: false });
-      }
-      return created;
-    },
-    [accountUserId, commitSceneElement, patchSceneElements, selectedStampEmoji],
   );
 
   const commitSceneText = useCallback(
@@ -2234,7 +1831,6 @@ export function AirboardPrototype({
       shifted.createdAt = now;
       shifted.updatedAt = now;
       shifted.revision = 1;
-      delete shifted.legacyStrokeId;
       if (shifted.kind === "connector") {
         shifted.start.point = { x: shifted.start.point.x + 24, y: shifted.start.point.y + 24 };
         shifted.end.point = { x: shifted.end.point.x + 24, y: shifted.end.point.y + 24 };
@@ -2273,7 +1869,6 @@ export function AirboardPrototype({
       duplicate.revision = 1;
       duplicate.transform.x += offset.x;
       duplicate.transform.y += offset.y;
-      delete duplicate.legacyStrokeId;
       const created = commitSceneElement(duplicate);
       if (source.kind === "shape" && created.kind === "shape") {
         const start = connectorAnchorPoint(source, "auto", elementCenter(created));
@@ -2851,523 +2446,93 @@ export function AirboardPrototype({
     return true;
   }, [render]);
 
-  const executeSceneIntent = useCallback(
-    (intent: BoardSceneIntent): SceneIntentExecutionResult => {
-      if (intent.type === "invalid") {
-        setCommandFeedback(
-          intent.reason === "TABLE_CELL_LIMIT_EXCEEDED"
-            ? "Tables can contain at most 500 cells."
-            : "Use positive row and column counts.",
-        );
-        return "rejected";
-      }
-      const rect = canvasRef.current?.getBoundingClientRect();
-      const panel = canvasRef.current
-        ?.closest(".canvas-workspace")
-        ?.querySelector(".canvas-copilot")
-        ?.getBoundingClientRect();
-      const center = boardPointFromScreen(
-        boardViewportRef.current,
-        rect
-          ? unobscuredCanvasCenter(rect, panel ?? null)
-          : { x: 480, y: 320 },
-      );
-      const reference = voiceReferenceRef.current;
-      // A shape Airo drew (a legacy stroke) also has a hidden scene copy under
-      // the same id; editing that copy changes nothing visible. When "this"
-      // or a name lands on one, resolve to nothing so the command is rejected
-      // here and the legacy grammar or the planner handles it.
-      const targetIds = (target: SceneIntentTarget) => {
-        const ids = resolveSceneIntentTargetIds(boardRef.current, target, selectedElementIdsRef.current, reference);
-        return ids.some((id) => isLegacyStrokeSceneCopy(boardRef.current, id)) ? [] : ids;
-      };
-      // "here": where the hand pointed while speaking; typed commands and
-      // speech with no recent pointing land in the middle of the view.
-      const pointerPoint = reference?.point ?? center;
+  /** Board point in the middle of what the Airo panel leaves visible. */
+  const commandViewCenter = useCallback((): AnnotationPoint => {
+    const rect = canvasRef.current?.getBoundingClientRect();
+    const panel = canvasRef.current
+      ?.closest(".canvas-workspace")
+      ?.querySelector(".canvas-copilot")
+      ?.getBoundingClientRect();
+    return boardPointFromScreen(
+      boardViewportRef.current,
+      rect
+        ? unobscuredCanvasCenter(rect, panel ?? null)
+        : { x: 480, y: 320 },
+    );
+  }, []);
 
-      if (intent.type === "undo" || intent.type === "redo") {
+  /** The visible part of the board, in board units. */
+  const visibleBoardWindow = useCallback(() => {
+    const rect = canvasRef.current?.getBoundingClientRect();
+    const { scale } = boardViewportRef.current;
+    return {
+      canvasWidth: (rect?.width ?? 900) / scale,
+      canvasHeight: (rect?.height ?? 600) / scale,
+      viewOrigin: boardPointFromScreen(boardViewportRef.current, { x: 0, y: 0 }),
+    };
+  }, []);
+
+  liveDraftEnvRef.current = () => ({
+    boardSessionId: boardSessionIdRef.current,
+    creatorId: accountUserId,
+    reference: peekVoiceReferenceRef.current?.() ?? null,
+    pointer: lastGesturePointerRef.current ? { ...lastGesturePointerRef.current } : null,
+    viewCenter: commandViewCenter(),
+    ...visibleBoardWindow(),
+    strokeColor,
+    stampEmoji: selectedStampEmoji,
+    tableSize: pendingTableSizeRef.current,
+    plannerAvailable: Boolean(semanticIntentConfigRef.current?.available),
+  });
+
+  const sceneIntentHost = useMemo<SceneIntentHost>(
+    () => ({
+      board: () => boardRef.current,
+      boardSessionId: () => boardSessionIdRef.current,
+      creatorId: () => sceneCreationDefaultsRef.current.creatorId,
+      newId: newElementId,
+      selectedIds: () => selectedElementIdsRef.current,
+      select: selectSceneElements,
+      mutations: sceneMutations,
+      reference: () => voiceReferenceRef.current,
+      viewCenter: () => commandDraftRef.current?.env.viewCenter ?? commandViewCenter(),
+      feedback: setCommandFeedback,
+      stepHistory: (direction, count) => {
         const step = undoRedoRef.current;
-        if (!step) return "unrecognized";
-        if (intent.type === "undo") step.undo(intent.count);
-        else step.redo(intent.count);
-        return "applied";
-      }
-      if (intent.type === "correct") {
-        // "No, I meant …": take back the last change, then do what was meant.
-        // Only a change redo can put back is taken back here, so a correction
-        // that turns out not to apply leaves the board exactly as it was and
-        // the later stages (the legacy correction grammar, the planner) read
-        // the sentence against that board. Anything else goes to them as is.
+        if (!step) return false;
+        step[direction](count);
+        return true;
+      },
+      takeBackLast: () => {
         const last = undoStackRef.current.at(-1);
-        if (!last || !undoEntryCanBeRedone(last)) return "rejected";
-        const definition = intent.shapeKind
-          ? ALL_SHAPES.find(({ kind }) => kind === intent.shapeKind)
-          : undefined;
-        if (!intent.intent && !definition) return "rejected";
-        const replaced = resolveContextualSceneTarget(boardRef.current, "it", [], null)[0];
-        const replacedElement = replaced ? boardRef.current.elements[replaced] : undefined;
+        if (!last || !undoEntryCanBeRedone(last)) return null;
         const redoDepth = sceneRedoStackRef.current.length;
+        // Undo and redo select what they change. In "no, I meant delete this",
+        // "this" is what the person had selected.
+        const selected = selectedElementIdsRef.current;
+        const selectAgain = () => {
+          const still = selected.filter((id) => boardRef.current.elements[id]?.status === "active");
+          if (still.length > 0) selectSceneElements(still);
+        };
         undoRedoRef.current?.undo(1);
-        let corrected: SceneIntentExecutionResult;
-        if (intent.intent) {
-          corrected = executeSceneIntentRef.current?.(intent.intent) ?? "unrecognized";
-        } else {
-          const created = createSceneElementAtPoint(
-            `shape:${definition!.id}`,
-            replacedElement ? elementCenter(replacedElement) : center,
-            { avoidOverlap: "right", edit: false, label: uniqueGeneratedSceneLabel(boardRef.current, definition!.label) },
-          );
-          corrected = created ? "applied" : "rejected";
-        }
-        if (corrected === "rejected" || corrected === "unrecognized") {
-          // Put the undone change back before anything else reads the sentence.
-          if (sceneRedoStackRef.current.length > redoDepth) undoRedoRef.current?.redo(1);
-          return "rejected";
-        }
-        return corrected;
-      }
-      if (intent.type === "zoom_to_fit") {
-        const placed = Object.values(boardRef.current.elements).filter(
-          (element) => element.status === "active" && element.visible && element.kind !== "connector",
-        );
-        if (placed.length === 0) {
-          setCommandFeedback("The board is empty, so there's nothing to fit.");
-          return "applied";
-        }
-        frameBoardBoundsRef.current?.(sceneElementUnionBounds(placed, 0));
-        return "applied";
-      }
-      if (intent.type === "focus") {
-        const ids = targetIds(intent.target);
-        const elements = ids.flatMap((id) => boardRef.current.elements[id] ? [boardRef.current.elements[id]!] : []);
-        if (elements.length === 0) return "rejected";
-        frameBoardBoundsRef.current?.(sceneElementUnionBounds(elements, 120));
-        return "applied";
-      }
-
-      if (intent.type === "create_connected") {
-        const targetMatches = targetIds(intent.to);
-        if (targetMatches.length !== 1) {
-          setCommandFeedback(
-            targetMatches.length === 0
-              ? "I couldn't find the element to connect to."
-              : "More than one element matches that name; select one and try again.",
-          );
-          return "rejected";
-        }
-        const targetId = targetMatches[0];
-        const target = targetId ? boardRef.current.elements[targetId] : null;
-        const definition = ALL_SHAPES.find(({ kind }) => kind === intent.shapeKind);
-        if (!target || !definition) return "unrecognized";
-        const targetCenter = elementCenter(target);
-        const createPoint = {
-          x: targetCenter.x + target.transform.width / 2 + 180,
-          y: targetCenter.y,
-        };
-        const label = intent.label && intent.generatedLabel
-          ? uniqueGeneratedSceneLabel(boardRef.current, intent.label)
-          : intent.label;
-        const drafted = createSceneElementForTool(`shape:${definition.id}`, {
-          boardId: boardSessionIdRef.current,
-          ...(accountUserId ? { creatorId: accountUserId } : {}),
-          point: createPoint,
-          ...(label ? { label } : {}),
-        });
-        if (!drafted) return "unrecognized";
-        const created = {
-          ...drafted,
-          transform: openSceneTransform(boardRef.current, drafted.transform, "right"),
-        };
-        const createdCenter = elementCenter(created);
-        const start = connectorAnchorPoint(created, "auto", targetCenter);
-        const end = connectorAnchorPoint(target, "auto", createdCenter);
-        const connector = createBoardSceneElement({
-          id: crypto.randomUUID(),
-          boardId: boardSessionIdRef.current,
-          kind: "connector",
-          pathKind: intent.pathKind,
-          transform: boundsBetween(start, end),
-          start: {
-            point: start,
-            binding: { elementId: created.id, anchor: "auto" },
-            decoration: "none",
+        selectAgain();
+        return {
+          putBack: () => {
+            if (sceneRedoStackRef.current.length > redoDepth) undoRedoRef.current?.redo(1);
+            selectAgain();
           },
-          end: {
-            point: end,
-            binding: { elementId: target.id, anchor: "auto" },
-            decoration: "solid_arrow",
-          },
-          ...(accountUserId ? { creatorId: accountUserId } : {}),
-        });
-        commitSceneElementsAsBatch([created, connector]);
-        return "applied";
-      }
-
-      if (intent.type === "create") {
-        const placement = intent.placement;
-        const relative = placement && "direction" in placement ? placement : null;
-        const placementAnchorIds = !relative
-          ? []
-          : relative.target === "selection"
-            ? [...selectedElementIdsRef.current].reverse()
-            : targetIds(
-              relative.target === "contextual"
-                ? { kind: "contextual", pronoun: relative.pronoun }
-                : { kind: "visible_label", label: relative.label },
-            );
-        const placementAnchor = placementAnchorIds
-          .map((id) => boardRef.current.elements[id])
-          .find((element): element is BoardSceneElement => Boolean(element?.status === "active"));
-        if (relative && !placementAnchor) {
-          // Possibly a shape Airo drew: the planner sees those.
-          setCommandFeedback(
-            relative.target === "visible_label"
-              ? `I couldn't find “${relative.label}” on the board, so nothing was added.`
-              : "Point at, or select, the shape to place it next to.",
-          );
-          return "rejected";
-        }
-        const placementCenter = placementAnchor && relative
-          ? sceneIntentPlacementPoint(placementAnchor, relative.direction)
-          : placement?.target === "pointer"
-            ? pointerPoint
-            : center;
-        if (intent.kind === "media") {
-          setCommandFeedback("Choose an image, GIF, or video to add.");
-          requestMediaAtPoint(placementCenter);
-          return "deferred";
-        }
-        if (intent.kind === "link_preview") {
-          void insertLinkAtPoint(placementCenter);
-          return "deferred";
-        }
-        if (intent.kind === "section" && selectedElementIdsRef.current.length > 0) {
-          const members = selectedElementIdsRef.current.flatMap((id) =>
-            boardRef.current.elements[id] ? [boardRef.current.elements[id]!] : [],
-          );
-          if (members.some((member) => sceneElementLockedForMutation(boardRef.current, member))) {
-            setCommandFeedback("Unlock the selected elements before placing them in a section.");
-            return "rejected";
-          }
-          if (members.length > 0) {
-            const sectionBounds = sceneElementUnionBounds(members, 48);
-            const section = commitSceneElement(createBoardSceneElement({
-              id: crypto.randomUUID(),
-              boardId: boardSessionIdRef.current,
-              kind: "section",
-              transform: { ...sectionBounds, rotation: 0 },
-              memberIds: members.map(({ id }) => id),
-              title: createRichTextDocument(intent.label ?? "Section"),
-              ...(accountUserId ? { creatorId: accountUserId } : {}),
-            }));
-            patchSceneElements(members.map((member) => ({
-              elementId: member.id,
-              patches: [{ op: "field.set" as const, path: ["sectionId"], value: section.id }],
-            })), { recordHistory: false });
-            return "applied";
-          }
-        }
-        let tool: CreationToolId | null = null;
-        if (intent.kind === "shape" && intent.shapeKind) {
-          const definition = ALL_SHAPES.find(({ kind }) => kind === intent.shapeKind);
-          tool = definition ? `shape:${definition.id}` : null;
-        } else {
-          tool = ({
-            sticky: "sticky",
-            text: "text",
-            section: "section",
-            table: "table",
-            stamp: "stamp",
-            code_block: "insert:code-block",
-            mind_map_node: "insert:mind-map",
-          } as Partial<Record<BoardSceneElement["kind"], CreationToolId>>)[intent.kind] ?? null;
-          if (intent.kind === "stamp" && intent.stampKind === "face") {
-            tool = "insert:face-stamp";
-          }
-        }
-        if (!tool) return "unrecognized";
-        const label = intent.label && intent.generatedLabel
-          ? uniqueGeneratedSceneLabel(boardRef.current, intent.label)
-          : intent.label;
-        const created = createSceneElementAtPoint(tool, placementCenter, {
-          avoidOverlap: relative?.direction ?? "right",
-          edit: false,
-          ...(label ? { label } : {}),
-          ...(intent.table ? { table: intent.table } : {}),
-          ...(intent.language ? { language: intent.language } : {}),
-        });
-        return created ? "applied" : "unrecognized";
-      }
-
-      if (intent.type === "connect") {
-        const fromIds = targetIds(intent.from);
-        let toIds = targetIds(intent.to);
-        if (intent.from.kind === "contextual" && intent.to.kind === "contextual") {
-          // "connect this to that": two things pointed at, else two selected.
-          const pointed = (reference?.pointedIds ?? []).filter((id) => boardRef.current.elements[id]?.status === "active");
-          const pair = pointed.length >= 2 ? pointed : selectedElementIdsRef.current;
-          toIds = pair.filter((id) => id !== fromIds[0]).slice(-1);
-          if (toIds.some((id) => isLegacyStrokeSceneCopy(boardRef.current, id))) toIds = [];
-        }
-        if (
-          (intent.from.kind === "visible_label" && fromIds.length !== 1) ||
-          (intent.to.kind === "visible_label" && toIds.length !== 1)
-        ) {
-          setCommandFeedback("Use unique visible names, or select the two elements to connect.");
-          return "rejected";
-        }
-        const fromId = fromIds[0];
-        const sameSelection =
-          intent.from.kind !== "visible_label" && intent.to.kind !== "visible_label";
-        const toId = sameSelection
-          ? toIds.find((id) => id !== fromId)
-          : toIds.find((id) => id !== fromId) ?? toIds.at(-1);
-        const from = fromId ? boardRef.current.elements[fromId] : null;
-        const to = toId ? boardRef.current.elements[toId] : null;
-        if (!from || !to || from.id === to.id) {
-          setCommandFeedback("Point at, name, or select two different shapes to connect.");
-          return "rejected";
-        }
-        const fromCenter = elementCenter(from);
-        const toCenter = elementCenter(to);
-        const start = connectorAnchorPoint(from, "auto", toCenter);
-        const end = connectorAnchorPoint(to, "auto", fromCenter);
-        commitSceneElementsAsBatch([createBoardSceneElement({
-          id: crypto.randomUUID(),
-          boardId: boardSessionIdRef.current,
-          kind: "connector",
-          pathKind: intent.pathKind,
-          transform: boundsBetween(start, end),
-          start: { point: start, binding: { elementId: from.id, anchor: "auto" }, decoration: "none" },
-          end: { point: end, binding: { elementId: to.id, anchor: "auto" }, decoration: "solid_arrow" },
-          label: createRichTextDocument(intent.label ?? ""),
-          ...(accountUserId ? { creatorId: accountUserId } : {}),
-        })]);
-        return "applied";
-      }
-
-      if (intent.type === "select_all") {
-        const ids = Object.values(boardRef.current.elements)
-          .filter((element) =>
-            element.status === "active" && element.visible && !element.legacyStrokeId,
-          )
-          .sort((left, right) => left.zIndex - right.zIndex)
-          .map(({ id }) => id);
-        selectSceneElements(ids);
-        return "applied";
-      }
-
-      const ids = targetIds(intent.target);
-      if (ids.length === 0) {
-        setCommandFeedback("I couldn't find a visible element matching that request.");
-        return "rejected";
-      }
-      if (intent.target.kind === "visible_label" && ids.length > 1) {
-        // A name shared by several shapes: let the planner pick its best guess.
-        setCommandFeedback("More than one visible element matches that name.");
-        return "rejected";
-      }
-      if (intent.type === "move_to") {
-        const elements = ids.flatMap((id) => {
-          const element = boardRef.current.elements[id];
-          return element && !sceneElementLockedForMutation(boardRef.current, element) ? [element] : [];
-        });
-        const destination = intent.destination;
-        let to: { x: number; y: number } | null = null;
-        if (destination.target === "pointer") {
-          to = reference?.point ?? null;
-        } else {
-          const anchorId = targetIds(
-            destination.target === "selection"
-              ? { kind: "selection" }
-              : destination.target === "contextual"
-                ? { kind: "contextual", pronoun: destination.pronoun }
-                : { kind: "visible_label", label: destination.label },
-          ).find((id) => !ids.includes(id));
-          const anchor = anchorId ? boardRef.current.elements[anchorId] : undefined;
-          to = anchor ? sceneIntentPlacementPoint(anchor, destination.direction) : null;
-        }
-        const moving = elements[0];
-        if (!moving || !to) {
-          setCommandFeedback("I couldn't tell where to move it. Point at the spot, or name a shape.");
-          return "rejected";
-        }
-        const from = elementCenter(moving);
-        patchSceneElements(buildUniformSceneMoveChanges(boardRef.current, elements, to.x - from.x, to.y - from.y));
-        return "applied";
-      }
-      if (intent.type === "change_shape") {
-        const changes = ids.flatMap((id) => {
-          const element = boardRef.current.elements[id];
-          return element?.kind === "shape" && !sceneElementLockedForMutation(boardRef.current, element)
-            ? [{ elementId: id, patches: [{ op: "field.set" as const, path: ["shapeKind"] as ["shapeKind"], value: intent.shapeKind }] }]
-            : [];
-        });
-        if (changes.length === 0) {
-          setCommandFeedback("Only shapes can change type.");
-          return "rejected";
-        }
-        patchSceneElements(changes);
-        return "applied";
-      }
-      if (intent.type === "reorder") {
-        const all = Object.values(boardRef.current.elements).filter((element) => element.status === "active");
-        const edge = intent.position === "front"
-          ? Math.max(...all.map(({ zIndex }) => zIndex)) + 1
-          : Math.min(...all.map(({ zIndex }) => zIndex)) - ids.length;
-        patchSceneElements(ids.map((id, index) => ({
-          elementId: id,
-          patches: [{ op: "field.set" as const, path: ["zIndex"], value: edge + index }],
-        })));
-        return "applied";
-      }
-      if (intent.type === "delete") {
-        const deleted = deleteSceneElementsAsBatch(ids);
-        if (deleted.length === 0) {
-          setCommandFeedback("Unlock the requested element before deleting it.");
-          return "rejected";
-        }
-        return "applied";
-      }
-      if (intent.type === "rename") {
-        const changes = ids.flatMap((id) => {
-          const element = boardRef.current.elements[id];
-          return element && !sceneElementLockedForMutation(boardRef.current, element)
-            ? [{ elementId: id, patches: sceneElementRenamePatches(element, intent.label) }]
-            : [];
-        });
-        if (changes.length === 0) {
-          setCommandFeedback("Unlock the requested element before renaming it.");
-          return "rejected";
-        }
-        patchSceneElements(changes);
-        return "applied";
-      }
-      if (intent.type === "move") {
-        const elements = ids.flatMap((id) => {
-          const element = boardRef.current.elements[id];
-          return element && !sceneElementLockedForMutation(boardRef.current, element) ? [element] : [];
-        });
-        if (elements.length === 0) {
-          setCommandFeedback("Unlock the requested element before moving it.");
-          return "rejected";
-        }
-        patchSceneElements(buildUniformSceneMoveChanges(
-          boardRef.current,
-          elements,
-          intent.dx,
-          intent.dy,
-        ));
-        return "applied";
-      }
-      if (intent.type === "resize") {
-        const changes: { elementId: string; patches: BoardElementPatchOperation[] }[] = ids.flatMap((id) => {
-          const element = boardRef.current.elements[id];
-          if (!element || sceneElementLockedForMutation(boardRef.current, element)) return [];
-          const width = Math.max(1, element.transform.width * intent.scaleX);
-          const height = Math.max(1, element.transform.height * intent.scaleY);
-          return [{
-            elementId: id,
-            patches: [
-              { op: "field.set" as const, path: ["transform", "x"], value: element.transform.x - (width - element.transform.width) / 2 },
-              { op: "field.set" as const, path: ["transform", "y"], value: element.transform.y - (height - element.transform.height) / 2 },
-              { op: "field.set" as const, path: ["transform", "width"], value: width },
-              { op: "field.set" as const, path: ["transform", "height"], value: height },
-            ],
-          }];
-        });
-        if (changes.length === 0) {
-          setCommandFeedback("Unlock the requested element before resizing it.");
-          return "rejected";
-        }
-        patchSceneElements(changes);
-        return "applied";
-      }
-      if (intent.type === "style") {
-        const changes = ids.flatMap((id) => {
-          const element = boardRef.current.elements[id];
-          return element && !sceneElementLockedForMutation(boardRef.current, element)
-            ? [{ elementId: id, patches: sceneElementColorPatches(element, intent.color) }]
-            : [];
-        });
-        if (changes.length === 0) {
-          setCommandFeedback("Unlock the requested element before styling it.");
-          return "rejected";
-        }
-        patchSceneElements(changes);
-        return "applied";
-      }
-      if (intent.type === "group") {
-        const members = ids.flatMap((id) => boardRef.current.elements[id] ? [boardRef.current.elements[id]!] : []);
-        if (
-          members.length === 0 ||
-          members.some((member) => sceneElementLockedForMutation(boardRef.current, member))
-        ) {
-          setCommandFeedback("Unlock the selected elements before grouping them.");
-          return "rejected";
-        }
-        const bounds = sceneElementUnionBounds(members, 48);
-        const section = commitSceneElement(createBoardSceneElement({
-          id: crypto.randomUUID(),
-          boardId: boardSessionIdRef.current,
-          kind: "section",
-          transform: { ...bounds, rotation: 0 },
-          memberIds: ids,
-          title: createRichTextDocument(intent.label ?? "Section"),
-          ...(accountUserId ? { creatorId: accountUserId } : {}),
-        }));
-        patchSceneElements(ids.map((memberId) => ({
-          elementId: memberId,
-          patches: [{ op: "field.set" as const, path: ["sectionId"], value: section.id }],
-        })), { recordHistory: false });
-        return "applied";
-      }
-      if (intent.type === "layout") {
-        const elements = ids.flatMap((id) => {
-          const element = boardRef.current.elements[id];
-          return element && !sceneElementLockedForMutation(boardRef.current, element)
-            ? [element]
-            : [];
-        });
-        if (elements.length === 0) {
-          setCommandFeedback("Unlock the selected elements before laying them out.");
-          return "rejected";
-        }
-        const placements = layoutSceneElements(elements, intent.direction);
-        patchSceneElements([...placements].flatMap(([id, point]) => {
-          const element = boardRef.current.elements[id];
-          return element ? [{
-            elementId: id,
-            patches: sceneElementMovePatches(
-              element,
-              point.x - element.transform.x,
-              point.y - element.transform.y,
-            ),
-          }] : [];
-        }));
-        return "applied";
-      }
-      return "unrecognized";
-    },
-    [
-      accountUserId,
-      commitSceneElement,
-      commitSceneElementsAsBatch,
-      createSceneElementAtPoint,
-      deleteSceneElementsAsBatch,
-      insertLinkAtPoint,
-      patchSceneElements,
-      requestMediaAtPoint,
-      selectSceneElements,
-    ],
+        };
+      },
+      frame: (bounds) => frameBoardBoundsRef.current?.(bounds),
+      requestMedia: requestMediaAtPoint,
+      insertLink: (point) => void insertLinkAtPoint(point),
+    }),
+    [commandViewCenter, insertLinkAtPoint, newElementId, requestMediaAtPoint, sceneMutations, selectSceneElements],
   );
 
   const prepareSceneFanIn = useCallback(
     (instruction: string, voiceTurnId?: string): IntentPreparationOutcome | null => {
-      const resolution = resolveExistingBoardFanIn(
-        instruction,
-        buildSceneFanInContext(boardRef.current, selectedElementIdsRef.current),
-      );
+      const resolution = resolveSceneFanIn(instruction, sceneIntentHost);
       if (resolution.status === "unrecognized") return null;
       if (resolution.status === "already_satisfied") {
         pendingSemanticClarificationRef.current = null;
@@ -3387,46 +2552,11 @@ export function AirboardPrototype({
           stepCount: 0,
         };
       }
-      const drafts = resolution.plan.actions.flatMap((action) => {
-        if (action.type !== "connect") return [];
-        const fromId = action.from.kind === "visible_label"
-          ? resolveSceneIntentTargetIds(
-              boardRef.current,
-              { kind: "visible_label", label: action.from.label },
-              selectedElementIdsRef.current,
-            )[0]
-          : undefined;
-        const toId = action.to.kind === "visible_label"
-          ? resolveSceneIntentTargetIds(
-              boardRef.current,
-              { kind: "visible_label", label: action.to.label },
-              selectedElementIdsRef.current,
-            )[0]
-          : undefined;
-        const from = fromId ? boardRef.current.elements[fromId] : null;
-        const to = toId ? boardRef.current.elements[toId] : null;
-        if (!from || !to || from.id === to.id) return [];
-        const fromCenter = elementCenter(from);
-        const toCenter = elementCenter(to);
-        const start = connectorAnchorPoint(from, "auto", toCenter);
-        const end = connectorAnchorPoint(to, "auto", fromCenter);
-        return [createBoardSceneElement({
-          id: crypto.randomUUID(),
-          boardId: boardSessionIdRef.current,
-          kind: "connector",
-          pathKind: "bent",
-          transform: boundsBetween(start, end),
-          start: { point: start, binding: { elementId: from.id, anchor: "auto" }, decoration: "none" },
-          end: { point: end, binding: { elementId: to.id, anchor: "auto" }, decoration: "solid_arrow" },
-          label: createRichTextDocument(action.label ?? ""),
-          ...(accountUserId ? { creatorId: accountUserId } : {}),
-        })];
-      });
-      if (drafts.length !== resolution.plan.actions.length || drafts.length === 0) return null;
+      const drafts = resolution.connectors;
       pendingSemanticClarificationRef.current = null;
       if (!voiceTurnId) setIntentCommandText("");
       setSpeechRecognitionStatus("command-recognized");
-      commitSceneElementsAsBatch(drafts, { select: false });
+      sceneMutations.commitElements(drafts, { select: false });
       setCommandFeedback(`Applied: Connect ${drafts.length} relationship${drafts.length === 1 ? "" : "s"}.`);
       appendCopilotActivity({
         source: voiceTurnId ? "Voice" : "Airo",
@@ -3442,7 +2572,7 @@ export function AirboardPrototype({
         stepCount: drafts.length,
       };
     },
-    [accountUserId, appendCopilotActivity, commitSceneElementsAsBatch],
+    [appendCopilotActivity, sceneIntentHost, sceneMutations],
   );
 
   /** Screen (canvas CSS px) → board coordinates through the live viewport. */
@@ -3744,13 +2874,15 @@ export function AirboardPrototype({
       }, 1000);
       if (!handle.hasAudio) {
         setRecordingNotice("Microphone unavailable — recording video only.");
+      } else if (isMicrophoneMuted()) {
+        setRecordingNotice("Airo is muted, but this recording still includes your microphone.");
       }
     } catch (error) {
       setRecordingNotice(
         error instanceof Error ? error.message : "Recording could not start.",
       );
     }
-  }, [screenUnderlayStatus]);
+  }, [isMicrophoneMuted, screenUnderlayStatus]);
 
   const stopStudioRecording = useCallback(async () => {
     const handle = recorderRef.current;
@@ -3929,10 +3061,9 @@ export function AirboardPrototype({
         if (result.handle.role !== "owner") onGuestEditingChangeRef.current?.(result.handle.allowParticipantDrawing);
         if (result.outcome === "joined") {
           boardRef.current = result.initialState;
+          liveDrawing.reset();
           sceneRedoStackRef.current = [];
           undoStackRef.current = [];
-          setSelectedAnnotationId(null);
-          setSelectedAnnotationIds([]);
           setSelectedElementId(null);
           setSelectedElementIds([]);
           setEditingElementId(null);
@@ -4020,9 +3151,12 @@ export function AirboardPrototype({
     return point;
   }, []);
 
-  const eraseAt = useCallback(
-    (point: StrokePoint, radius = ERASER_RADIUS): string[] => {
-      const affectedStrokeIds = findIntersectingStrokeIds(boardRef.current, point, radius);
+  /**
+   * Shows the eraser's cursor to everyone on the board, for the dock eraser
+   * and Alt-click erase mode. Erasing drawings is eraseSceneDrawingsAt.
+   */
+  const publishEraserCursor = useCallback(
+    (point: StrokePoint) => {
       const cursor: CursorState = {
         participantId: PARTICIPANT_ID,
         x: point.x,
@@ -4042,34 +3176,6 @@ export function AirboardPrototype({
         type: "cursor.moved",
         cursor,
       });
-
-      if (affectedStrokeIds.length === 0) {
-        return [];
-      }
-
-      const now = new Date().toISOString();
-      const eraseInput: Parameters<typeof createEraseAction>[0] = {
-        id: crypto.randomUUID(),
-        boardId: boardSessionIdRef.current,
-        userId: OWNER_USER_ID,
-        point,
-        radius,
-        affectedStrokeIds,
-        createdAt: now,
-      };
-      if (point.inputSource) {
-        eraseInput.inputSource = point.inputSource;
-      }
-      applyLocalEvent({
-        ...createEventEnvelope({
-          boardSessionId: boardSessionIdRef.current,
-          actorParticipantId: PARTICIPANT_ID,
-          createdAt: now,
-        }),
-        type: "erase.committed",
-        eraseAction: createEraseAction(eraseInput),
-      });
-      return affectedStrokeIds;
     },
     [applyLocalEvent],
   );
@@ -4099,238 +3205,61 @@ export function AirboardPrototype({
     [applyLocalEvent],
   );
 
-  const updateAnnotationObject = useCallback(
-    (strokeId: string, annotation: StrokeAnnotation) => {
-      const points = buildAnnotationPoints(annotation, performance.now());
-      if (points.length === 0) {
-        return;
-      }
-
-      const previousAnnotation = boardRef.current.strokes[strokeId]?.annotation;
-      const connectorUpdates = previousAnnotation
-        ? getBoundConnectorUpdates({
-            boardState: boardRef.current,
-            nodeStrokeId: strokeId,
-            previousAnnotation,
-            nextAnnotation: annotation,
-          })
-        : [];
-
-      applyLocalEvent({
-        ...createEventEnvelope({
-          boardSessionId: boardSessionIdRef.current,
-          actorParticipantId: PARTICIPANT_ID,
-        }),
-        type: "stroke.annotation_updated",
-        strokeId,
-        annotation,
-        points,
-      });
-
-      for (const connectorUpdate of connectorUpdates) {
-        applyLocalEvent({
-          ...createEventEnvelope({
-            boardSessionId: boardSessionIdRef.current,
-            actorParticipantId: PARTICIPANT_ID,
-          }),
-          type: "stroke.annotation_updated",
-          strokeId: connectorUpdate.strokeId,
-          annotation: connectorUpdate.annotation,
-          points: buildAnnotationPoints(connectorUpdate.annotation, performance.now()),
-        });
-      }
+  /**
+   * The creation tool a placement commits: the interaction's own, else the
+   * toolbar's equivalent of the dock tool. Null when it places nothing.
+   */
+  const placementCreationTool = useCallback(
+    (tool: ObjectDockTool, creationTool?: CreationToolId | null): CreationToolId | null => {
+      const resolved = creationTool ?? creationToolForPlacementTool(tool as LegacyPlacementTool);
+      return resolved && isScenePlacementTool(resolved) ? resolved : null;
     },
-    [applyLocalEvent],
+    [],
   );
 
-  const selectAnnotationObject = useCallback((strokeId: string | null) => {
-    setEditingAnnotationId(null);
-    setSelectedAnnotationId(strokeId);
-    setSelectedAnnotationIds(strokeId ? [strokeId] : []);
-    if (!strokeId) {
-      setLabelDraft("");
-      return;
-    }
-
-    const annotation = boardRef.current.strokes[strokeId]?.annotation;
-    setLabelDraft(annotation?.label ?? "");
-  }, []);
-
-  const toggleAnnotationObject = useCallback((strokeId: string) => {
-    setEditingAnnotationId(null);
-    setSelectedAnnotationIds((current) => {
-      const next = current.includes(strokeId)
-        ? current.filter((candidate) => candidate !== strokeId)
-        : [...current, strokeId];
-      const primary = next[next.length - 1] ?? null;
-      setSelectedAnnotationId(primary);
-      setLabelDraft(primary ? (boardRef.current.strokes[primary]?.annotation?.label ?? "") : "");
-      return next;
-    });
-  }, []);
-
-  const createPlacementObject = useCallback(
+  /**
+   * The see-through preview of a placement: the element the placement would
+   * commit at this point (see placementGhostElement).
+   */
+  const updatePlacementGhost = useCallback(
     (
       tool: ObjectDockTool,
       start: AnnotationPoint,
-      end?: AnnotationPoint,
-    ): GestureAnnotationResult | null =>
-      createObjectFromPlacement({
+      end: AnnotationPoint | undefined,
+      options: { creationTool?: CreationToolId | null | undefined; mode?: "drag" | "drop" } = {},
+    ) => {
+      const armed = activeCreationToolRef.current;
+      const creationTool = placementCreationTool(
         tool,
-        start,
-        ...(end ? { end } : {}),
-        boardState: boardRef.current,
-        color: strokeColor,
-        autoSnapConnectors,
-      }),
-    [autoSnapConnectors, strokeColor],
-  );
-
-  const updatePlacementGhost = useCallback(
-    (tool: ObjectDockTool, start: AnnotationPoint, end?: AnnotationPoint) => {
-      const object = createPlacementObject(tool, start, end);
-      const snapped = object?.annotation.bounds
-        ? snapAnnotationToBoard({
-            annotation: object.annotation,
-            boardState: boardRef.current,
-          })
-        : null;
-      const annotation = snapped?.annotation ?? object?.annotation;
-      if (snapped) {
-        setAlignmentGuides(snapped.guides);
-      } else {
-        setAlignmentGuides([]);
-      }
-      setGhostAnnotation(
-        object && annotation
-          ? {
-              annotation,
-              points: buildAnnotationPoints(annotation, performance.now()),
-              color: object.color,
-              thickness: object.thickness,
-            }
+        options.creationTool ??
+          (isScenePlacementTool(armed) && scenePlacementPreviewTool(armed) === tool ? armed : null),
+      );
+      setGhostElement(
+        creationTool
+          ? placementGhostElement({
+              tool: creationTool,
+              start,
+              ...(end ? { end } : {}),
+              state: boardRef.current,
+              boardId: boardSessionIdRef.current,
+              mode: options.mode ?? "drag",
+              creation: {
+                ...(accountUserId ? { creatorId: accountUserId } : {}),
+                stampEmoji: selectedStampEmoji,
+                ...(creationTool === "table" ? { table: pendingTableSizeRef.current } : {}),
+              },
+            })
           : null,
       );
     },
-    [createPlacementObject],
+    [accountUserId, placementCreationTool, selectedStampEmoji],
   );
-
-  const createCommittedAnnotation = useCallback(
-    (annotationResult: GestureAnnotationResult): string | null => {
-      const firstPoint = annotationResult.points[0];
-      if (!firstPoint) {
-        return null;
-      }
-
-      const now = new Date().toISOString();
-      const stroke = createStroke({
-        id: crypto.randomUUID(),
-        boardId: boardSessionIdRef.current,
-        userId: OWNER_USER_ID,
-        point: firstPoint,
-        color: annotationResult.color,
-        thickness: annotationResult.thickness,
-        inputSource: firstPoint.inputSource ?? "air_gesture",
-        annotation: annotationResult.annotation,
-        createdAt: now,
-      });
-
-      applyLocalEvent({
-        ...createEventEnvelope({
-          boardSessionId: boardSessionIdRef.current,
-          actorParticipantId: PARTICIPANT_ID,
-          createdAt: now,
-        }),
-        type: "stroke.started",
-        stroke,
-      });
-      applyLocalEvent({
-        ...createEventEnvelope({
-          boardSessionId: boardSessionIdRef.current,
-          actorParticipantId: PARTICIPANT_ID,
-          createdAt: now,
-        }),
-        type: "stroke.committed",
-        strokeId: stroke.id,
-        points: annotationResult.points,
-        cleanupApplied: true,
-        lineSnapApplied:
-          annotationResult.intent === "arrow" || annotationResult.intent === "connector",
-      });
-
-      undoStackRef.current.push({
-        type: "stroke",
-        strokeId: stroke.id,
-      });
-      // A new change ends any redo chain, Airo's diagram redo included.
-      sceneRedoStackRef.current = [];
-
-      // Never auto-open the label editor: the augmented path is to hold the
-      // element and say "rename to …" (double-click/F2 still open typing).
-      setLabelDraft("");
-      setEditingAnnotationId(null);
-      if (annotationResult.needsLabel) {
-        setCommandFeedback(
-          "Placed. Hold it and say “rename to …”, or double-click to type a label.",
-        );
-      }
-      setSelectedAnnotationId(stroke.id);
-      setSelectedAnnotationIds([stroke.id]);
-      return stroke.id;
-    },
-    [applyLocalEvent],
-  );
-
-  const commitPlacementObject = useCallback(
-    (tool: ObjectDockTool, start: AnnotationPoint, end?: AnnotationPoint) => {
-      const object = createPlacementObject(tool, start, end);
-      if (!object) {
-        setGhostAnnotation(null);
-        setGhostAnnotations([]);
-        setAlignmentGuides([]);
-        return;
-      }
-
-      const snapped = object.annotation.bounds
-        ? snapAnnotationToBoard({
-            annotation: object.annotation,
-            boardState: boardRef.current,
-          })
-        : null;
-      const annotation = snapped?.annotation ?? object.annotation;
-      createCommittedAnnotation({
-        ...object,
-        annotation,
-        points: buildAnnotationPoints(annotation, performance.now()),
-      });
-      setGhostAnnotation(null);
-      setGhostAnnotations([]);
-      setAlignmentGuides([]);
-      setActiveObjectTool("select");
-    },
-    [createCommittedAnnotation, createPlacementObject],
-  );
-
-  const commitActiveEraseInteraction = useCallback(() => {
-    const strokeIds = [...activeEraseAffectedStrokeIdsRef.current];
-    if (strokeIds.length > 0) {
-      undoStackRef.current.push({
-        type: "erase",
-        strokeIds,
-      });
-      sceneRedoStackRef.current = [];
-    }
-    activeEraseAffectedStrokeIdsRef.current = new Set();
-  }, []);
 
   const beginObjectInteraction = useCallback(
     (
       point: AnnotationPoint,
       options: {
         inputSource?: CursorState["inputSource"];
-        preferSelected?: boolean;
-        forcedStrokeId?: string;
-        forcedHandle?: AnnotationResizeHandle;
         /** Grab and move only, even while a placement tool or the eraser is armed. */
         moveOnly?: boolean;
         placementTool?: ObjectDockTool;
@@ -4348,7 +3277,6 @@ export function AirboardPrototype({
     ) => {
       lastGesturePointerRef.current = point;
       lastGesturePointerAtRef.current = Date.now();
-      objectInteractionInitialStateRef.current = null;
       const inputSource = options.inputSource ?? "pointer";
 
       const creationTool = options.moveOnly ? null : options.creationTool ?? (
@@ -4376,8 +3304,10 @@ export function AirboardPrototype({
               ...(creationTool ? { creationTool } : {}),
               start: point,
             };
-        updatePlacementGhost(placementTool, point, point);
-        selectAnnotationObject(null);
+        updatePlacementGhost(placementTool, point, point, {
+          creationTool,
+          mode: options.catalogCarry ? "drop" : "drag",
+        });
         setObjectGestureState("grab");
         return;
       }
@@ -4386,78 +3316,17 @@ export function AirboardPrototype({
         const eraserPoint = makePoint(point.x, point.y);
         eraserPoint.inputSource = inputSource;
         pointerErasingRef.current = true;
-        activeEraseAffectedStrokeIdsRef.current = new Set(eraseAt(eraserPoint, ERASER_RADIUS));
-        selectAnnotationObject(null);
+        publishEraserCursor(eraserPoint);
         setObjectGestureState("erase");
         return;
       }
 
-      const interactionSelectionId =
-        options.forcedHandle && options.forcedStrokeId
-          ? options.forcedStrokeId
-          : selectedAnnotationId;
-      const selectedStroke = interactionSelectionId
-        ? boardRef.current.strokes[interactionSelectionId]
-        : undefined;
-      const handle = resolveResizeHandleForInput(
-        inputSource,
-        options.forcedHandle,
-        selectedStroke?.annotation
-          ? getAnnotationHandleAtPoint(selectedStroke.annotation, point)
-          : null,
-      );
-      if (selectedStroke?.annotation && handle) {
-        objectInteractionInitialStateRef.current = boardRef.current;
-        objectInteractionRef.current = {
-          mode: "resizing",
-          strokeId: selectedStroke.id,
-          handle,
-          initialAnnotation: selectedStroke.annotation,
-        };
-        setObjectGestureState("grab");
-        return;
-      }
-
-      if (options.preferSelected && selectedStroke?.annotation) {
-        objectInteractionInitialStateRef.current = boardRef.current;
-        objectInteractionRef.current = {
-          mode: "moving",
-          strokeId: selectedStroke.id,
-          start: point,
-          initialAnnotation: selectedStroke.annotation,
-        };
-        setHoverStrokeId(selectedStroke.id);
-        setObjectGestureState("grab");
-        return;
-      }
-
-      const hitStroke = options.forcedStrokeId
-        ? boardRef.current.strokes[options.forcedStrokeId]
-        : findAnnotationObjectAtPoint(boardRef.current, point);
-      if (hitStroke?.annotation) {
-        objectInteractionInitialStateRef.current = boardRef.current;
-        selectAnnotationObject(hitStroke.id);
-        setHoverStrokeId(hitStroke.id);
-        objectInteractionRef.current = {
-          mode: "moving",
-          strokeId: hitStroke.id,
-          start: point,
-          initialAnnotation: hitStroke.annotation,
-        };
-        setObjectGestureState("grab");
-        return;
-      }
-
-      selectAnnotationObject(null);
-      setHoverStrokeId(null);
       setObjectGestureState("hover");
     },
     [
       activeObjectTool,
-      eraseAt,
       makePoint,
-      selectAnnotationObject,
-      selectedAnnotationId,
+      publishEraserCursor,
       updatePlacementGhost,
     ],
   );
@@ -4476,77 +3345,36 @@ export function AirboardPrototype({
       if (pointerErasingRef.current) {
         const eraserPoint = makePoint(point.x, point.y);
         eraserPoint.inputSource = inputSource;
-        const affectedStrokeIds = eraseAt(eraserPoint, ERASER_RADIUS);
-        affectedStrokeIds.forEach((strokeId) =>
-          activeEraseAffectedStrokeIdsRef.current.add(strokeId),
-        );
+        publishEraserCursor(eraserPoint);
         return;
       }
 
       const interaction = objectInteractionRef.current;
       if (interaction?.mode === "catalog_carrying") {
         interaction.point = point;
-        updatePlacementGhost(interaction.tool, point, point);
+        updatePlacementGhost(interaction.tool, point, point, {
+          creationTool: interaction.creationTool,
+          mode: "drop",
+        });
         return;
       }
 
       if (interaction?.mode === "placing") {
-        updatePlacementGhost(interaction.tool, interaction.start, point);
-        return;
-      }
-
-      if (interaction?.mode === "moving") {
-        const translated = translateAnnotation(
-          interaction.initialAnnotation,
-          point.x - interaction.start.x,
-          point.y - interaction.start.y,
-        );
-        const snapped = snapAnnotationToBoard({
-          annotation: translated,
-          boardState: boardRef.current,
-          excludeStrokeId: interaction.strokeId,
-          // Hand tracking jitters far more than a pointer: give air-gesture
-          // drags a wider capture radius, kept screen-consistent under zoom.
-          thresholdPx:
-            (inputSource === "air_gesture" ? 22 : 9) / boardViewportRef.current.scale,
+        updatePlacementGhost(interaction.tool, interaction.start, point, {
+          creationTool: interaction.creationTool,
+          mode: "drag",
         });
-        setAlignmentGuides(snapped.guides);
-        updateAnnotationObject(
-          interaction.strokeId,
-          snapped.annotation,
-        );
-        return;
-      }
-
-      if (interaction?.mode === "resizing") {
-        const annotation =
-          interaction.handle === "start" || interaction.handle === "end"
-            ? updateLineEndpoint({
-                annotation: interaction.initialAnnotation,
-                endpoint: interaction.handle,
-                point,
-                boardState: boardRef.current,
-                autoSnapConnectors,
-              })
-            : resizeBoundsAnnotation(interaction.initialAnnotation, interaction.handle, point);
-        updateAnnotationObject(interaction.strokeId, annotation);
         return;
       }
 
       if (isPlacementTool(activeObjectTool)) {
         updatePlacementGhost(activeObjectTool, point, point);
-        setHoverStrokeId(null);
-        return;
       }
-
-      setHoverStrokeId(findAnnotationObjectAtPoint(boardRef.current, point)?.id ?? null);
     },
     [
       activeObjectTool,
-      autoSnapConnectors,
-      eraseAt,
       makePoint,
-      updateAnnotationObject,
+      publishEraserCursor,
       updatePlacementGhost,
     ],
   );
@@ -4557,7 +3385,6 @@ export function AirboardPrototype({
       options: { inputSource?: CursorState["inputSource"] } = {},
     ) => {
       if (pointerErasingRef.current) {
-        commitActiveEraseInteraction();
         pointerErasingRef.current = false;
         setObjectGestureState("hover");
         return;
@@ -4580,50 +3407,28 @@ export function AirboardPrototype({
         });
       };
       const interaction = objectInteractionRef.current;
-      if (interaction?.mode === "placing") {
-        if (interaction.creationTool) {
-          placeSceneElement(interaction.creationTool, { mode: "drag", from: interaction.start });
-          setGhostAnnotation(null);
-          setGhostAnnotations([]);
-        } else {
-          commitPlacementObject(interaction.tool, interaction.start, point);
+      // Placing always makes a v2 object. An interaction armed with only a
+      // dock tool places the toolbar's equivalent.
+      if (interaction?.mode === "placing" || interaction?.mode === "catalog_carrying") {
+        const tool = placementCreationTool(interaction.tool, interaction.creationTool);
+        if (tool) {
+          placeSceneElement(
+            tool,
+            interaction.mode === "placing"
+              ? { mode: "drag", from: interaction.start }
+              : { mode: "drop", from: point },
+          );
         }
-      } else if (interaction?.mode === "catalog_carrying") {
-        if (interaction.creationTool) {
-          placeSceneElement(interaction.creationTool, { mode: "drop", from: point });
-          setGhostAnnotation(null);
-          setGhostAnnotations([]);
-        } else {
-          commitPlacementObject(interaction.tool, point);
-        }
-      } else if (interaction?.mode === "moving" || interaction?.mode === "resizing") {
-        const initialState = objectInteractionInitialStateRef.current;
-        const undoEvents = initialState
-          ? createAnnotationRestoreEvents(boardSessionIdRef.current, initialState, boardRef.current)
-          : [];
-        if (undoEvents.length > 0) {
-          undoStackRef.current.push({
-            type: "diagram",
-            undoEvents,
-            selectionBefore: selectedAnnotationIds,
-          });
-          sceneRedoStackRef.current = [];
-        }
+        setGhostElement(null);
+        if (!tool) setActiveObjectTool("select");
       }
 
       objectInteractionRef.current = null;
-      objectInteractionInitialStateRef.current = null;
       cameraPlacementActiveRef.current = false;
       cameraPlacementArmedToolRef.current = null;
-      setAlignmentGuides([]);
       setObjectGestureState("hover");
     },
-    [
-      commitActiveEraseInteraction,
-      commitPlacementObject,
-      createSceneElementAtPoint,
-      selectedAnnotationIds,
-    ],
+    [createSceneElementAtPoint, placementCreationTool],
   );
 
   const cancelObjectInteraction = useCallback(() => {
@@ -4632,12 +3437,7 @@ export function AirboardPrototype({
         objectInteractionRef.current?.mode === "catalog_carrying")
         ? objectInteractionRef.current.creationTool
         : null;
-    if (objectInteractionInitialStateRef.current) {
-      boardRef.current = objectInteractionInitialStateRef.current;
-      render();
-    }
     objectInteractionRef.current = null;
-    objectInteractionInitialStateRef.current = null;
     // A hand grab of a v2 element puts it back too.
     cancelSceneMove(HAND_SCENE_POINTER_ID);
     handSceneMoveResumeRef.current = null;
@@ -4652,41 +3452,13 @@ export function AirboardPrototype({
     cameraPlacementArmedToolRef.current = null;
     cameraGrabActiveRef.current = false;
     pointerErasingRef.current = false;
-    activeEraseAffectedStrokeIdsRef.current = new Set();
-    setGhostAnnotation(null);
-    setGhostAnnotations([]);
-    setAlignmentGuides([]);
+    setGhostElement(null);
     setActiveObjectTool("select");
     if (cancelledCreationTool || rearmedCreationTool) {
       setActiveCreationTool("move");
       activeCreationToolRef.current = "move";
     }
-  }, [cancelSceneMove, render]);
-
-  const saveAnnotationLabel = useCallback(() => {
-    if (!selectedAnnotationId) {
-      return;
-    }
-
-    applyLocalEvent({
-      ...createEventEnvelope({
-        boardSessionId: boardSessionIdRef.current,
-        actorParticipantId: PARTICIPANT_ID,
-      }),
-      type: "stroke.label_updated",
-      strokeId: selectedAnnotationId,
-      label: labelDraft.trim(),
-    });
-    setEditingAnnotationId(null);
-  }, [applyLocalEvent, labelDraft, selectedAnnotationId]);
-
-  const dismissAnnotationLabelEditor = useCallback(() => {
-    setEditingAnnotationId(null);
-    const annotation = selectedAnnotationId
-      ? boardRef.current.strokes[selectedAnnotationId]?.annotation
-      : undefined;
-    setLabelDraft(annotation?.label ?? "");
-  }, [selectedAnnotationId]);
+  }, [cancelSceneMove]);
 
   const cancelCatalogClose = useCallback(() => {
     if (catalogCloseTimerRef.current !== null) {
@@ -4837,15 +3609,8 @@ export function AirboardPrototype({
       if (diagramVisibleRef.current === visible) return;
 
       if (!visible) {
-        gesturePathRef.current = [];
         cancelObjectInteraction();
-        setSelectedAnnotationId(null);
-        setSelectedAnnotationIds([]);
-        setHoverStrokeId(null);
-        setGhostAnnotation(null);
-        setGhostAnnotations([]);
-        setAlignmentGuides([]);
-        setEditingAnnotationId(null);
+        setGhostElement(null);
         setOpenCatalogId(null);
         semanticIntentRequestIdRef.current += 1;
         pendingSemanticClarificationRef.current = null;
@@ -4853,6 +3618,8 @@ export function AirboardPrototype({
         applyPendingIntentRef.current = null;
         voiceRouter.reset();
         voiceCoalescer.cancel();
+        liveDrawing.stop();
+        semanticSpeculationRef.current?.invalidate();
         heldVoiceMetaRef.current = null;
         setVoiceGate(null);
         palmVoiceGestureTrackerRef.current!.reset();
@@ -4870,6 +3637,7 @@ export function AirboardPrototype({
     },
     [
       cancelObjectInteraction,
+      liveDrawing,
       voiceCoalescer,
       voiceRouter,
     ],
@@ -4978,8 +3746,7 @@ export function AirboardPrototype({
       setActiveCreationTool("move");
     }
     setActiveObjectTool("select");
-    setGhostAnnotation(null);
-    setGhostAnnotations([]);
+    setGhostElement(null);
   }, []);
 
   /** Ends a hand grab of a v2 element; false when no hand scene move is active. */
@@ -5000,9 +3767,11 @@ export function AirboardPrototype({
   const eraseSceneElementsUnderHand = useCallback(
     (point: AnnotationPoint, targetId?: string | null) => {
       const ids = new Set<string>();
-      if (targetId && gestureTargetWorld(boardRef.current, targetId) === "scene") ids.add(targetId);
+      if (targetId && isHandTargetableSceneElement(boardRef.current, boardRef.current.elements[targetId])) {
+        ids.add(targetId);
+      }
       const hit = findSceneElementAtPoint(boardRef.current, point);
-      if (hit && gestureTargetWorld(boardRef.current, hit.id) === "scene") ids.add(hit.id);
+      if (hit && isHandTargetableSceneElement(boardRef.current, hit)) ids.add(hit.id);
       for (const id of ids) {
         deleteSceneElement(id);
         handPointingRecorderRef.current.forget(id);
@@ -5014,26 +3783,22 @@ export function AirboardPrototype({
 
   /**
    * Hand multi-select: with a selection already made, resting the open hand
-   * still on another shape adds it. Selections stay in one shape world.
+   * still on another shape adds it.
    */
   const addHandTargetToSelection = useCallback(
     (targetId: string) => {
-      const world = gestureTargetWorld(boardRef.current, targetId);
-      if (world === "scene" && selectedElementIdsRef.current.length > 0) {
+      if (
+        isHandTargetableSceneElement(boardRef.current, boardRef.current.elements[targetId]) &&
+        selectedElementIdsRef.current.length > 0
+      ) {
         if (selectedElementIdsRef.current.includes(targetId)) return false;
         selectSceneElements([...selectedElementIdsRef.current, targetId], targetId);
         setHoverElementId(targetId);
         return true;
       }
-      if (world === "stroke" && selectedAnnotationIdsRef.current.length > 0) {
-        if (selectedAnnotationIdsRef.current.includes(targetId)) return false;
-        toggleAnnotationObject(targetId);
-        setHoverStrokeId(targetId);
-        return true;
-      }
       return false;
     },
-    [selectSceneElements, toggleAnnotationObject],
+    [selectSceneElements],
   );
 
   const handleGesture = useCallback(
@@ -5116,11 +3881,11 @@ export function AirboardPrototype({
             activatedCreationTool && isScenePlacementTool(activatedCreationTool)
               ? activatedCreationTool
               : null;
+          // Every dock tile that places something carries its creation tool
+          // (the catalogDock e2e guards this), so a carry always makes a v2 object.
           const placementTool = sceneCreationTool
             ? scenePlacementPreviewTool(sceneCreationTool)
-            : dockOutcome.type === "activated" && !activatedCreationTool
-              ? placementToolFromDockTarget(dockOutcome.targetId)
-              : null;
+            : null;
           if (
             placementTool &&
             point &&
@@ -5161,10 +3926,6 @@ export function AirboardPrototype({
         }
 
         if (action?.type === "grab_cancelled") {
-          const interaction = objectInteractionRef.current;
-          if (interaction?.mode === "moving" || interaction?.mode === "resizing") {
-            updateAnnotationObject(interaction.strokeId, interaction.initialAnnotation);
-          }
           const wasCarrying = cameraGrabActiveRef.current || cameraPlacementActiveRef.current;
           finishHandSceneMove(point ?? lastGesturePointerRef.current ?? { x: 0, y: 0 }, "cancel");
           cameraGrabActiveRef.current = false;
@@ -5190,16 +3951,12 @@ export function AirboardPrototype({
               showHandCue("Hand lost — placement cancelled.", "warning");
             }
             handAimTargetRef.current = null;
-            setHoverStrokeId(null);
             setObjectGestureState("hover");
           }
           return;
         }
 
         if (!point) {
-          if (hybridOutput.trackingState === "lost") {
-            setHoverStrokeId(null);
-          }
           return;
         }
 
@@ -5339,10 +4096,7 @@ export function AirboardPrototype({
           cameraGrabActiveRef.current = true;
           handDwellSelectTrackerRef.current.reset();
           if (activeObjectTool === "eraser") {
-            beginObjectInteraction(point, {
-              inputSource: "air_gesture",
-              forcedStrokeId: action.targetId,
-            });
+            beginObjectInteraction(point, { inputSource: "air_gesture" });
             eraseSceneElementsUnderHand(point, action.targetId);
             setObjectGestureState("erase");
             setCommandFeedback(
@@ -5355,10 +4109,10 @@ export function AirboardPrototype({
             );
             return;
           }
-          if (gestureTargetWorld(boardRef.current, action.targetId) === "scene") {
-            // v2 elements move through the same scene move commands as the
+          const element = boardRef.current.elements[action.targetId];
+          if (isHandTargetableSceneElement(boardRef.current, element)) {
+            // Elements move through the same scene move commands as the
             // mouse, so the move syncs and undoes like a mouse drag.
-            const element = boardRef.current.elements[action.targetId]!;
             if (!beginSceneMove(HAND_SCENE_POINTER_ID, element, point, "air_gesture")) {
               cameraGrabActiveRef.current = false;
               hybridGestureControllerRef.current?.reset({ requirePinchRelease: true });
@@ -5368,14 +4122,6 @@ export function AirboardPrototype({
               return;
             }
             setHoverElementId(element.id);
-          } else {
-            selectAnnotationObject(action.targetId);
-            setHoverStrokeId(action.targetId);
-            beginObjectInteraction(point, {
-              inputSource: "air_gesture",
-              forcedStrokeId: action.targetId,
-              moveOnly: true,
-            });
           }
           setObjectGestureState("grab");
           setCommandFeedback("Move locked — keep your hand closed, then reopen to drop.");
@@ -5429,17 +4175,17 @@ export function AirboardPrototype({
           return;
         }
 
-        const focusedWorld = gestureTargetWorld(boardRef.current, hybridOutput.focusedTargetId);
-        setHoverStrokeId(focusedWorld === "stroke" ? hybridOutput.focusedTargetId : null);
-        setHoverElementId(focusedWorld === "scene" ? hybridOutput.focusedTargetId : null);
+        const focusedId = hybridOutput.focusedTargetId;
+        setHoverElementId(
+          focusedId && isHandTargetableSceneElement(boardRef.current, boardRef.current.elements[focusedId])
+            ? focusedId
+            : null,
+        );
         const dwellTargetId = handDwellSelectTrackerRef.current.update({
           now: hybridOutput.timestampMs,
           targetId: hybridOutput.pinchState === "open" ? hybridOutput.focusedTargetId : null,
           screenPoint,
-          eligible:
-            !cameraGrabActiveRef.current &&
-            (selectedElementIdsRef.current.length > 0 ||
-              selectedAnnotationIdsRef.current.length > 0),
+          eligible: !cameraGrabActiveRef.current && selectedElementIdsRef.current.length > 0,
         });
         if (dwellTargetId && addHandTargetToSelection(dwellTargetId)) {
           showHandCue("Added to the selection.");
@@ -5525,7 +4271,7 @@ export function AirboardPrototype({
         });
         const eraserPoint = makePoint(point.x, point.y, result.confidence);
         eraserPoint.inputSource = "air_gesture";
-        eraseAt(eraserPoint);
+        publishEraserCursor(eraserPoint);
         return;
       }
 
@@ -5551,10 +4297,7 @@ export function AirboardPrototype({
           inputSource: result.diagnostics?.inputSource,
         });
         if (!objectInteractionRef.current && !pointerErasingRef.current) {
-          beginObjectInteraction(point, {
-            inputSource: "air_gesture",
-            preferSelected: true,
-          });
+          beginObjectInteraction(point, { inputSource: "air_gesture" });
         } else {
           moveObjectInteraction(point, { inputSource: "air_gesture" });
         }
@@ -5578,7 +4321,6 @@ export function AirboardPrototype({
       cancelObjectInteraction,
       disarmHandPlacementTool,
       endObjectInteraction,
-      eraseAt,
       eraseSceneElementsUnderHand,
       finishHandSceneMove,
       handleDockGesture,
@@ -5586,27 +4328,55 @@ export function AirboardPrototype({
       moveCursorPoint,
       moveObjectInteraction,
       previewSceneMove,
+      publishEraserCursor,
       rearmHandPlacementTool,
       reportGestureStage,
       scheduleCatalogClose,
-      selectAnnotationObject,
       showHandCue,
       toBoardPoint,
-      updateAnnotationObject,
     ],
   );
 
   const endActivePointerInteraction = useCallback(() => {
-    if (pointerErasingRef.current) {
-      commitActiveEraseInteraction();
-    }
     pointerErasingRef.current = false;
     activePointerIdRef.current = null;
-  }, [commitActiveEraseInteraction]);
+  }, []);
+
+  const cancelPendingIntent = useCallback((message = "Cancelled the pending command.") => {
+    semanticIntentRequestIdRef.current += 1;
+    voiceCorrectionPendingRef.current = null;
+    pendingIntentRef.current = null;
+    setGhostElement(null);
+    setCommandFeedback(message);
+  }, []);
+
+  /**
+   * Undo pressed while a command is still a draft takes back the draft: the
+   * command never runs, and the last real change stays.
+   */
+  const takeBackDraft = useCallback(() => {
+    const taken = liveDrawing.dismiss();
+    if (!taken) return false;
+    if (taken.held) {
+      voiceCoalescer.cancel();
+      heldVoiceMetaRef.current = null;
+    }
+    // What was planned ahead was for the command that is gone, unless an
+    // earlier one is still held.
+    if (!taken.running && !voiceCoalescer.pending) semanticSpeculationRef.current?.invalidate();
+    // Only the command itself is cancelled, never another the AI is working on.
+    if (taken.running) cancelPendingIntent("Took that back.");
+    else setCommandFeedback("Took that back.");
+    setSpeechHeardText("");
+    setHeardCommandText("");
+    setSpeechRecognitionStatus("waiting");
+    return true;
+  }, [cancelPendingIntent, liveDrawing, voiceCoalescer]);
 
   const undoLastAction = useCallback(
     (source: UndoSource = "button", followUpInteractionId?: string) => {
       setUndoToast(null);
+      if ((source === "button" || source === "keyboard") && takeBackDraft()) return;
       const action = undoStackRef.current.pop();
       if (!action) {
         setCommandFeedback("There is nothing to undo yet.");
@@ -5710,10 +4480,15 @@ export function AirboardPrototype({
       }
 
       if (action.type === "diagram") {
-        const result = applyDiagramUndo(boardRef.current, {
-          undoEvents: action.undoEvents,
-        });
+        // Fresh event ids, as for a redo: after undo, redo, undo the same ids
+        // would come round again, and peers skip an event they have seen.
+        const result = applyDiagramUndo(
+          boardRef.current,
+          { undoEvents: action.undoEvents },
+          diagramCommandContext(boardSessionIdRef.current),
+        );
         boardRef.current = result.state;
+        setSceneRenderVersion((version) => version + 1);
         appendBoundedBoardEvents(boardEventLogRef.current, result.events);
         // The undo changes the saved board too, not only the live session.
         schedulePersistentSnapshot(result.state);
@@ -5738,48 +4513,17 @@ export function AirboardPrototype({
             }
           }
         }
-        const restoredSelection = action.selectionBefore.filter(
-          (strokeId) => boardRef.current.strokes[strokeId]?.status === "committed",
-        );
+        // A diagram undo restores no selection.
         if (action.redoEvents?.length) {
           sceneRedoStackRef.current.push({
             type: "diagram",
             undoEvents: action.redoEvents,
             redoEvents: action.undoEvents,
-            selectionBefore: restoredSelection,
           });
         }
-        refreshRealtimeSpeechKeyterms(boardRef.current, restoredSelection);
-        setSelectedAnnotationIds(restoredSelection);
-        setSelectedAnnotationId(restoredSelection[restoredSelection.length - 1] ?? null);
+        refreshRealtimeSpeechKeyterms(boardRef.current, []);
         setCommandFeedback("Undid the last diagram command.");
         render();
-        return;
-      }
-
-      if (action.type === "stroke") {
-        applyLocalEvent({
-          ...createEventEnvelope({
-            boardSessionId: boardSessionIdRef.current,
-            actorParticipantId: PARTICIPANT_ID,
-          }),
-          type: "stroke.deleted",
-          strokeIds: [action.strokeId],
-        });
-        setCommandFeedback("Undid the last object.");
-        return;
-      }
-
-      if (action.type === "erase") {
-        applyLocalEvent({
-          ...createEventEnvelope({
-            boardSessionId: boardSessionIdRef.current,
-            actorParticipantId: PARTICIPANT_ID,
-          }),
-          type: "stroke.restored",
-          strokeIds: action.strokeIds,
-        });
-        setCommandFeedback("Restored the erased objects.");
       }
     },
     [
@@ -5790,6 +4534,7 @@ export function AirboardPrototype({
       render,
       reportVoiceTrace,
       selectSceneElements,
+      takeBackDraft,
     ],
   );
 
@@ -5805,6 +4550,7 @@ export function AirboardPrototype({
         diagramCommandContext(boardSessionIdRef.current),
       );
       boardRef.current = result.state;
+      setSceneRenderVersion((version) => version + 1);
       appendBoundedBoardEvents(boardEventLogRef.current, result.events);
       schedulePersistentSnapshot(result.state);
       if (result.events.length > 0) boardSyncRef.current?.publish(result.events);
@@ -5812,9 +4558,9 @@ export function AirboardPrototype({
         type: "diagram",
         undoEvents: action.redoEvents ?? [],
         redoEvents: action.undoEvents,
-        selectionBefore: action.selectionBefore,
       });
-      refreshRealtimeSpeechKeyterms(boardRef.current, action.selectionBefore);
+      // Like the undo, a redo restores no selection.
+      refreshRealtimeSpeechKeyterms(boardRef.current, []);
       setCommandFeedback("Redid the last diagram command.");
       render();
       return;
@@ -5901,15 +4647,14 @@ export function AirboardPrototype({
     setCommandFeedback("Redid the last scene change.");
   }, [applyLocalEvent, applySceneElementLifecycle, refreshRealtimeSpeechKeyterms, render, schedulePersistentSnapshot, selectSceneElements]);
 
-  const cancelPendingIntent = useCallback((message = "Cancelled the pending command.") => {
-    semanticIntentRequestIdRef.current += 1;
-    voiceCorrectionPendingRef.current = null;
-    pendingIntentRef.current = null;
-    setGhostAnnotation(null);
-    setGhostAnnotations([]);
-    setAlignmentGuides([]);
-    setCommandFeedback(message);
-  }, []);
+  /**
+   * Selects what a command left selected. An empty or stale list (an id that
+   * is no longer on the board) leaves the current selection as it is.
+   */
+  const applyIntentSelection = useCallback((ids: string[], primary: string | null) => {
+    if (ids.length === 0 || !ids.every((id) => isActiveElement(boardRef.current, id))) return;
+    selectSceneElements(ids, primary && ids.includes(primary) ? primary : ids.at(-1) ?? null);
+  }, [selectSceneElements]);
 
   const prepareParsedIntentPlan = useCallback(
     (
@@ -5944,76 +4689,52 @@ export function AirboardPrototype({
       }
 
       const baseState = boardRef.current;
-      const canvasRect = canvasRef.current?.getBoundingClientRect();
-      const pointer =
-        lastGesturePointerRef.current ??
-        toBoardPoint({
-          x: (canvasRect?.width ?? 900) / 2,
-          y: (canvasRect?.height ?? 600) / 2,
-        });
-      let previewState = baseState;
-      let workingSelectionIds = selectedAnnotationIds.filter(
-        (strokeId) => previewState.strokes[strokeId]?.status === "committed",
-      );
-      let workingPrimarySelectionId =
-        selectedAnnotationId && workingSelectionIds.includes(selectedAnnotationId)
-          ? selectedAnnotationId
-          : (workingSelectionIds[workingSelectionIds.length - 1] ?? null);
-      let commands: DiagramCommand[] = [];
-      let affectedStrokeIds: string[] = [];
-      let alreadySatisfied = false;
+      const draft = commandDraftRef.current;
+      const view = draft?.env ?? visibleBoardWindow();
+      const pointer = (draft ? draft.env.pointer : lastGesturePointerRef.current) ?? {
+        x: view.viewOrigin.x + view.canvasWidth / 2,
+        y: view.viewOrigin.y + view.canvasHeight / 2,
+      };
 
       try {
-        for (const step of parsedSteps) {
-          const resolved = resolveIntentOperation(step.command, {
-            boardState: previewState,
+        const plan = planParsedIntent(
+          parsedSteps,
+          {
+            boardState: baseState,
             pointer,
-            canvasWidth: (canvasRect?.width ?? 900) / boardViewportRef.current.scale,
-            canvasHeight: (canvasRect?.height ?? 600) / boardViewportRef.current.scale,
-            viewOrigin: toBoardPoint({ x: 0, y: 0 }),
-            selectionIds: workingSelectionIds,
-            primarySelectionId: workingPrimarySelectionId,
-            hoverStrokeId,
+            canvasWidth: view.canvasWidth,
+            canvasHeight: view.canvasHeight,
+            viewOrigin: view.viewOrigin,
+            selectionIds: currentSemanticSelectionIds(),
+            primarySelectionId: null,
             strokeColor,
-          });
-          if ("error" in resolved) {
-            if (voiceTurnId) {
-              reportVoiceTrace(voiceTurnId, "grounding", {
-                status: "rejected",
-                source,
-                stepKind: step.command.kind,
-              });
-              reportVoiceTrace(voiceTurnId, "action_failed", {
-                phase: "grounding",
-                stepKind: step.command.kind,
-                message: resolved.error,
-              });
-            }
-            cancelPendingIntent(`Plan could not be resolved: ${resolved.error}`);
-            return "rejected";
+            newId: newElementId,
+          },
+          () => diagramCommandContext(boardSessionIdRef.current),
+        );
+        if (plan.status === "unresolved") {
+          if (voiceTurnId) {
+            reportVoiceTrace(voiceTurnId, "grounding", {
+              status: "rejected",
+              source,
+              stepKind: plan.stepKind,
+            });
+            reportVoiceTrace(voiceTurnId, "action_failed", {
+              phase: "grounding",
+              stepKind: plan.stepKind,
+              message: plan.reason,
+            });
           }
-          if (commands.length + resolved.commands.length > 30) {
-            cancelPendingIntent(
-              "That plan expands to too many board changes. Split it into two requests.",
-            );
-            return "rejected";
-          }
-
-          for (const command of resolved.commands) {
-            const result = applyDiagramCommand(previewState, command, diagramCommandContext(boardSessionIdRef.current));
-            previewState = result.state;
-            affectedStrokeIds = [...affectedStrokeIds, ...result.affectedStrokeIds];
-          }
-          commands = [...commands, ...resolved.commands];
-          alreadySatisfied = alreadySatisfied || resolved.alreadySatisfied === true;
-          if (resolved.selectionAfter) {
-            workingSelectionIds = resolved.selectionAfter.filter(
-              (id) => previewState.strokes[id]?.status === "committed" || isSceneOnlyElement(previewState, id),
-            );
-            workingPrimarySelectionId =
-              workingSelectionIds[workingSelectionIds.length - 1] ?? null;
-          }
+          cancelPendingIntent(`Plan could not be resolved: ${plan.reason}`);
+          return "rejected";
         }
+        if (plan.status === "too_large") {
+          cancelPendingIntent(
+            "That plan expands to too many board changes. Split it into two requests.",
+          );
+          return "rejected";
+        }
+        const { commands, alreadySatisfied, selectionIds: workingSelectionIds } = plan;
 
         if (voiceTurnId) {
           reportVoiceTrace(voiceTurnId, "grounding", {
@@ -6025,8 +4746,7 @@ export function AirboardPrototype({
           });
         }
         if (commands.length === 0 && alreadySatisfied) {
-          setSelectedAnnotationIds(workingSelectionIds);
-          setSelectedAnnotationId(workingPrimarySelectionId);
+          applyIntentSelection(workingSelectionIds, workingSelectionIds.at(-1) ?? null);
           setCommandFeedback("That line is already attached to those objects.");
           if (!voiceTurnId) setIntentCommandText("");
           if (voiceTurnId) {
@@ -6040,27 +4760,6 @@ export function AirboardPrototype({
           }
           return "no-op";
         }
-        const previewIds = [
-          ...new Set([...affectedStrokeIds, ...workingSelectionIds]),
-        ];
-        const ghosts = previewIds.flatMap((strokeId): AnnotationRenderObject[] => {
-          const previewStroke = previewState.strokes[strokeId];
-          const currentStroke = baseState.strokes[strokeId];
-          const stroke = previewStroke?.status === "deleted" ? currentStroke : previewStroke;
-          if (!stroke?.annotation) {
-            return [];
-          }
-          return [
-            {
-              annotation: stroke.annotation,
-              points: stroke.points,
-              color: stroke.color,
-              thickness: stroke.thickness,
-              previewKind:
-                previewStroke?.status === "deleted" ? "delete" : currentStroke ? "change" : "add",
-            },
-          ];
-        });
         const message =
           parsedSteps.length === 1
             ? firstParsed.message
@@ -6077,11 +4776,9 @@ export function AirboardPrototype({
           requiresExplicitConfirmation: false,
           commands,
           selectionAfter: workingSelectionIds,
-          ...(ghosts.length > 0 ? { ghosts } : {}),
           ...(voiceTurnId ? { voiceTurnId } : {}),
         };
         pendingIntentRef.current = pending;
-        setGhostAnnotations(ghosts);
         setCommandFeedback(message);
         appendCopilotActivity({
           source: "Airo",
@@ -6115,15 +4812,14 @@ export function AirboardPrototype({
       }
     },
     [
+      applyIntentSelection,
       currentSemanticSelectionIds,
       appendCopilotActivity,
       cancelPendingIntent,
-      hoverStrokeId,
       reportVoiceTrace,
-      selectedAnnotationId,
-      selectedAnnotationIds,
       strokeColor,
-      toBoardPoint,
+      newElementId,
+      visibleBoardWindow,
     ],
   );
 
@@ -6161,27 +4857,25 @@ export function AirboardPrototype({
       }
 
       const baseState = executionSnapshot?.boardState ?? boardRef.current;
-      const canvasRect = canvasRef.current?.getBoundingClientRect();
-      const viewScale = boardViewportRef.current.scale;
-      const canvasWidth =
-        executionSnapshot?.canvasWidth ?? (canvasRect?.width ?? 900) / viewScale;
-      const canvasHeight =
-        executionSnapshot?.canvasHeight ?? (canvasRect?.height ?? 600) / viewScale;
-      const viewOrigin = executionSnapshot?.viewOrigin ?? toBoardPoint({ x: 0, y: 0 });
+      const draft = commandDraftRef.current;
+      const { canvasWidth, canvasHeight, viewOrigin } =
+        executionSnapshot ?? draft?.env ?? visibleBoardWindow();
       const actualPointer = executionSnapshot
         ? executionSnapshot.pointer
-        : lastGesturePointerRef.current;
+        : draft
+          ? draft.env.pointer
+          : lastGesturePointerRef.current;
       const pointer = actualPointer ?? {
         x: viewOrigin.x + canvasWidth / 2,
         y: viewOrigin.y + canvasHeight / 2,
       };
-      const initialSelectionIds = executionSnapshot?.selectionIds ?? selectedAnnotationIds;
+      const initialSelectionIds = executionSnapshot?.selectionIds ?? currentSemanticSelectionIds();
       // current_selection is a reference to the user's request-time snapshot.
       // Actions may change the final UI selection, but those incidental
       // selectionAfter values must not retarget later actions in the same plan.
       const referenceSelectionIds = [...initialSelectionIds];
       const initialPrimarySelectionId =
-        executionSnapshot?.primarySelectionId ?? selectedAnnotationId;
+        executionSnapshot?.primarySelectionId ?? null;
       const referencePrimarySelectionId =
         initialPrimarySelectionId &&
         referenceSelectionIds.includes(initialPrimarySelectionId)
@@ -6206,8 +4900,8 @@ export function AirboardPrototype({
               ? { requestSelectionIds: executionSnapshot.requestSelectionIds }
               : {}),
             primarySelectionId: referencePrimarySelectionId,
-            hoverStrokeId: executionSnapshot?.hoverStrokeId ?? hoverStrokeId,
             strokeColor,
+            newId: executionSnapshot?.newId ?? newElementId,
           },
           applyCommand: (state, command) =>
             applyDiagramCommand(state, command, diagramCommandContext(boardSessionIdRef.current)),
@@ -6242,7 +4936,7 @@ export function AirboardPrototype({
           cancelPendingIntent(`Plan could not be grounded: ${grounding.reason}`);
           return "rejected";
         }
-        const { previewState, commands, affectedStrokeIds } = grounding;
+        const { commands } = grounding;
         const skippedSteps = grounding.skipped.map((step) => step.reason);
         const workingSelectionIds = grounding.selectionIds;
         const workingPrimarySelectionId =
@@ -6260,8 +4954,7 @@ export function AirboardPrototype({
           });
         }
         if (commands.length === 0) {
-          setSelectedAnnotationIds(workingSelectionIds);
-          setSelectedAnnotationId(workingPrimarySelectionId);
+          applyIntentSelection(workingSelectionIds, workingPrimarySelectionId);
           const selectionOnly = plan.actions.every(
             (action) => action.type === "select",
           );
@@ -6290,25 +4983,6 @@ export function AirboardPrototype({
           return selectionOnly ? "applied" : "no-op";
         }
 
-        const previewIds = [...new Set([...affectedStrokeIds, ...workingSelectionIds])];
-        const ghosts = previewIds.flatMap((strokeId): AnnotationRenderObject[] => {
-          const previewStroke = previewState.strokes[strokeId];
-          const currentStroke = baseState.strokes[strokeId];
-          const stroke = previewStroke?.status === "deleted" ? currentStroke : previewStroke;
-          if (!stroke?.annotation) {
-            return [];
-          }
-          return [
-            {
-              annotation: stroke.annotation,
-              points: stroke.points,
-              color: stroke.color,
-              thickness: stroke.thickness,
-              previewKind:
-                previewStroke?.status === "deleted" ? "delete" : currentStroke ? "change" : "add",
-            },
-          ];
-        });
         const message = skippedSteps.length > 0
           ? `${describeSemanticPlan(plan.actions)} (skipped ${skippedSteps.length} of ${plan.actions.length} steps: ${skippedSteps[0]})`
           : describeSemanticPlan(plan.actions);
@@ -6324,7 +4998,6 @@ export function AirboardPrototype({
           requiresExplicitConfirmation: false,
           commands,
           selectionAfter: workingSelectionIds,
-          ...(ghosts.length > 0 ? { ghosts } : {}),
           ...(voiceTurnId ? { voiceTurnId } : {}),
         };
         pendingIntentRef.current = pending;
@@ -6359,14 +5032,14 @@ export function AirboardPrototype({
       }
     },
     [
+      applyIntentSelection,
       cancelPendingIntent,
-      hoverStrokeId,
+      currentSemanticSelectionIds,
       reportVoiceTrace,
-      selectedAnnotationId,
-      selectedAnnotationIds,
       strokeColor,
-      toBoardPoint,
       undoLastAction,
+      newElementId,
+      visibleBoardWindow,
     ],
   );
 
@@ -6466,16 +5139,6 @@ export function AirboardPrototype({
   );
 
   useEffect(() => {
-    prepareIntentCommandRef.current = prepareIntentCommand;
-    return () => {
-      prepareIntentCommandRef.current = null;
-    };
-  }, [prepareIntentCommand]);
-
-  useEffect(() => {
-    executeSceneIntentRef.current = executeSceneIntent;
-  }, [executeSceneIntent]);
-  useEffect(() => {
     undoRedoRef.current = {
       undo: (count) => {
         for (let index = 0; index < count; index += 1) undoLastAction("semantic");
@@ -6496,6 +5159,11 @@ export function AirboardPrototype({
   const prepareIntentCommandWithSemantic = useCallback(
     async (text: string, voiceTurnId?: string): Promise<IntentPreparationOutcome> => {
       const instruction = text.trim();
+      // A speculative planner call is usable only if nothing bumped the
+      // planner generation between its start and this command (a cancel, a
+      // typed command, a hidden board). Stages below may bump it themselves.
+      const entryGeneration = semanticIntentRequestIdRef.current;
+      const draft = commandDraftRef.current;
       const visibilityIntent = parseDiagramVisibilityIntent(instruction);
       if (visibilityIntent || !diagramVisibleRef.current) {
         pendingSemanticClarificationRef.current = null;
@@ -6511,7 +5179,7 @@ export function AirboardPrototype({
       if (sceneFanIn) return sceneFanIn;
       const sceneIntent = parseBoardSceneIntent(instruction);
       const sceneExecution = sceneIntent
-        ? executeSceneIntent(sceneIntent)
+        ? executeSceneIntent(sceneIntent, sceneIntentHost)
         : "unrecognized";
       // A short command the fast rules couldn't apply (usually a name they
       // can't find among toolbar shapes, such as one Airo drew) goes on to
@@ -6527,7 +5195,7 @@ export function AirboardPrototype({
             title: "Board updated",
             // Undo, redo and view changes aren't themselves offered for undo.
             undoable: !["undo", "redo", "zoom_to_fit", "focus"].includes(sceneIntent.type),
-            detail: instruction,
+            detail: voiceTurnId ? wordsToShow(instruction) : instruction,
             tone: "success",
           });
         }
@@ -6564,11 +5232,7 @@ export function AirboardPrototype({
       }
       const deterministicFanIn = resolveExistingBoardFanIn(
         instruction,
-        buildSemanticIntentContext(
-          boardRef.current,
-          selectedAnnotationIdsRef.current,
-          false,
-        ),
+        buildSemanticIntentContext(boardRef.current, [], false),
       );
       if (deterministicFanIn.status === "already_satisfied") {
         pendingSemanticClarificationRef.current = null;
@@ -6686,11 +5350,8 @@ export function AirboardPrototype({
           stepCount: 0,
         };
       }
-      const parserIssue = (
-        compound
-          ? "compound_command"
-          : deterministic.status === "parsed" ? "grounding_failed" : deterministic.issue.code
-      ) as SemanticIntentParserIssue;
+      // Not null: the checks above already returned for every case without an issue.
+      const parserIssue = semanticParserIssue(compound, deterministic) as SemanticIntentParserIssue;
 
       const semanticConfig = semanticIntentConfigRef.current;
       if (!semanticConfig?.available) {
@@ -6704,14 +5365,7 @@ export function AirboardPrototype({
 
       const requestBoardState = boardRef.current;
       const requestLiveSelectionIds = currentSemanticSelectionIds();
-      // "this"/"that" said while pointing at shapes Airo drew: the scene rules
-      // can't edit those, so the planner gets them as the selection it reads
-      // "this" from. The commit still checks the live selection.
-      const pointedLegacyIds = DEICTIC_REFERENCE_PATTERN.test(instruction)
-        ? pointedLegacyStrokeIds(requestBoardState, voiceReferenceRef.current)
-        : [];
-      const requestSelectionIds =
-        pointedLegacyIds.length > 0 ? pointedLegacyIds : requestLiveSelectionIds;
+      const requestSelectionIds = requestLiveSelectionIds;
       const pendingClarificationRecord =
         pendingSemanticClarificationRef.current;
       // A question stays open while the person answers, even if a hand or a
@@ -6734,28 +5388,67 @@ export function AirboardPrototype({
         : lastGesturePointerRef.current
           ? { ...lastGesturePointerRef.current }
           : null;
-      const requestCanvasRect = canvasRef.current?.getBoundingClientRect();
+      const { canvasWidth, canvasHeight, viewOrigin } = draft?.env ?? visibleBoardWindow();
       const executionSnapshot: SemanticExecutionSnapshot = {
         boardState: requestBoardState,
         selectionIds: requestSelectionIds,
         baseSelectionIds: requestLiveSelectionIds,
         requestSelectionIds: [...requestSelectionIds],
         primarySelectionId: requestSelectionIds[requestSelectionIds.length - 1] ?? null,
-        hoverStrokeId: pointedLegacyIds.at(-1) ?? hoverStrokeId,
         pointer: requestPointer,
-        canvasWidth: (requestCanvasRect?.width ?? 900) / boardViewportRef.current.scale,
-        canvasHeight: (requestCanvasRect?.height ?? 600) / boardViewportRef.current.scale,
-        viewOrigin: toBoardPoint({ x: 0, y: 0 }),
+        canvasWidth,
+        canvasHeight,
+        viewOrigin,
+        newId: draft?.ids(),
       };
 
-      const requestId = semanticIntentRequestIdRef.current + 1;
-      semanticIntentRequestIdRef.current = requestId;
       const semanticModel =
         selectedSemanticIntentModelRef.current || semanticConfig.defaultModel;
+      const semanticRequest = composeSemanticRequestOptions({
+        apiBaseUrl: AIRBOARD_API_URL,
+        accessToken: effectiveAccessToken,
+        voiceTurnId: voiceTurnId ?? crypto.randomUUID(),
+        transcript: instruction,
+        parserIssue,
+        context: buildSemanticIntentContext(
+          requestBoardState,
+          requestSelectionIds,
+          plannerRequestHasPointer(voiceReferenceRef.current, lastGesturePointerRef.current),
+        ),
+        pendingClarification,
+        model: semanticModel,
+        // Speech meant for Airo is a board request: a narrated flow is drawn.
+        addressedBy: plannerRequestAddressedBy(voiceTurnId, voiceAddressedByRef.current),
+      });
+      // A planner call started while the command was held is used only when
+      // it asked exactly what this request asks; otherwise it is dropped.
+      const speculation = voiceTurnId
+        ? semanticSpeculationRef.current!.take({
+            key: semanticSpeculationKey(voiceTurnId, instruction),
+            generation: entryGeneration,
+            fingerprint: semanticRequestFingerprint(semanticRequest),
+            clarification: pendingClarificationIsCurrent ? pendingClarificationRecord : null,
+          })
+        : null;
+      const speculationTrace =
+        speculation === null
+          ? {}
+          : speculation.hit
+            ? { speculation: "consumed", speculativeLeadMs: Date.now() - speculation.startedAt }
+            : speculation.reason === "none"
+              ? { speculation: "none" }
+              : { speculation: "discarded", speculationMiss: speculation.reason };
+      const requestId = semanticIntentRequestIdRef.current + 1;
+      semanticIntentRequestIdRef.current = requestId;
       setSpeechRecognitionStatus("interpreting");
-      setCommandFeedback(
-        `Understanding “${truncateSpeechTranscript(instruction)}” with ${semanticConfig.provider ?? "AI"} / ${semanticModel ?? "semantic model"}…`,
-      );
+      // Typed: the words over the board would be an earlier spoken command.
+      if (!voiceTurnId) setHeardCommandText("");
+      const shown = !voiceTurnId
+        ? instruction
+        : voiceAddressedByRef.current?.addressedBy
+          ? wordsToShow(instruction)
+          : "";
+      setCommandFeedback(shown ? `Working on “${truncateSpeechTranscript(shown)}”…` : "Working on that…");
       if (voiceTurnId) {
         reportVoiceTrace(voiceTurnId, "semantic_request", {
           transcript: instruction,
@@ -6763,33 +5456,15 @@ export function AirboardPrototype({
           deterministicGroundingFailed,
           provider: semanticConfig.provider,
           model: semanticModel,
+          ...speculationTrace,
         });
       }
 
+      semanticPlannerInFlightRef.current += 1;
       try {
-        const resolution = await resolveSemanticIntent({
-          apiBaseUrl: AIRBOARD_API_URL,
-          ...(effectiveAccessToken ? { accessToken: effectiveAccessToken } : {}),
-          voiceTurnId: voiceTurnId ?? crypto.randomUUID(),
-          transcript: instruction,
-          parserIssue,
-          context: buildSemanticIntentContext(
-            requestBoardState,
-            requestSelectionIds,
-            Boolean(requestPointer),
-          ),
-          ...(pendingClarification ? { pendingClarification } : {}),
-          ...(semanticModel ? { model: semanticModel } : {}),
-          // Speech meant for Airo is a board request: a narrated flow is drawn.
-          ...(() => {
-            const addressedBy = !voiceTurnId
-              ? "typed"
-              : voiceAddressedByRef.current
-                ? voiceAddressedByRef.current.addressedBy
-                : "wake";
-            return addressedBy ? { addressedBy } : {};
-          })(),
-        });
+        const resolution = await (speculation?.hit
+          ? speculation.promise
+          : resolveSemanticIntent(semanticRequest));
         if (semanticIntentRequestIdRef.current !== requestId) {
           return {
             result: "rejected",
@@ -6812,7 +5487,7 @@ export function AirboardPrototype({
           // what was selected when the person spoke; steps whose shapes are
           // gone are skipped rather than the whole command being dropped.
           const stillThere = requestSelectionIds.filter(
-            (id) => boardRef.current.strokes[id]?.status === "committed" || isSceneOnlyElement(boardRef.current, id),
+            (id) => isActiveElement(boardRef.current, id),
           );
           executionSnapshot.boardState = boardRef.current;
           executionSnapshot.selectionIds = stillThere;
@@ -6853,6 +5528,7 @@ export function AirboardPrototype({
               providerProcessingMs: resolution.metadata.providerProcessingMs,
               totalLatencyMs: resolution.metadata.totalLatencyMs,
               usage: resolution.metadata.usage,
+              ...speculationTrace,
             });
             reportVoiceTrace(voiceTurnId, "feedback", {
               category: "no-op",
@@ -6885,6 +5561,7 @@ export function AirboardPrototype({
               providerProcessingMs: resolution.metadata.providerProcessingMs,
               totalLatencyMs: resolution.metadata.totalLatencyMs,
               usage: resolution.metadata.usage,
+              ...speculationTrace,
             });
             if (plan.status === "clarification") {
               reportVoiceTrace(voiceTurnId, "clarification", {
@@ -6928,6 +5605,7 @@ export function AirboardPrototype({
             preparedText: instruction,
             source: "semantic",
             stepCount: 0,
+            forTheBoard: plan.issueCode !== "not_board_command",
           };
         }
 
@@ -6945,6 +5623,7 @@ export function AirboardPrototype({
             providerProcessingMs: resolution.metadata.providerProcessingMs,
             totalLatencyMs: resolution.metadata.totalLatencyMs,
             usage: resolution.metadata.usage,
+            ...speculationTrace,
           });
         }
         if (!voiceTurnId) setIntentCommandText(instruction);
@@ -6975,6 +5654,7 @@ export function AirboardPrototype({
                 ? Number(caught.status)
                 : undefined,
             message: caught instanceof Error ? caught.message : "Semantic interpretation failed.",
+            ...speculationTrace,
           });
         }
         if (semanticIntentRequestIdRef.current === requestId) {
@@ -6982,7 +5662,7 @@ export function AirboardPrototype({
           setCommandFeedback(
             caught instanceof Error
               ? caught.message
-              : "Airo's semantic command interpreter is temporarily unavailable.",
+              : "Airo can't work that out right now. Try again in a moment.",
           );
         }
         return {
@@ -6990,21 +5670,23 @@ export function AirboardPrototype({
           preparedText: instruction,
           source: "semantic",
           stepCount: 0,
+          saysWhatToDo: true,
         };
+      } finally {
+        semanticPlannerInFlightRef.current -= 1;
       }
     },
     [
       currentSemanticSelectionIds,
       appendCopilotActivity,
       effectiveAccessToken,
-      executeSceneIntent,
-      hoverStrokeId,
+      sceneIntentHost,
       prepareIntentCommand,
       prepareSceneFanIn,
       prepareSemanticActionPlan,
       reportAttributedVoiceFollowUp,
       reportVoiceTrace,
-      toBoardPoint,
+      visibleBoardWindow,
     ],
   );
 
@@ -7031,6 +5713,12 @@ export function AirboardPrototype({
         detail: instruction,
         tone: "neutral",
       });
+      const microphoneChange = microphoneCommand(instruction);
+      if (microphoneChange) {
+        setIntentCommandText("");
+        setMicrophoneMutedRef.current?.(microphoneChange === "mute");
+        return;
+      }
       prepareIntentCommandWithSemantic(instruction)
         .then((outcome) => {
           if (outcome.result === "rejected") {
@@ -7111,13 +5799,13 @@ export function AirboardPrototype({
           type: "diagram",
           undoEvents,
           redoEvents: forwardEvents,
-          selectionBefore: [...pending.baseSelectionIds],
           ...(pending.voiceTurnId
             ? { originatingInteractionId: pending.voiceTurnId }
             : {}),
         });
       }
       boardRef.current = nextState;
+      setSceneRenderVersion((version) => version + 1);
       // Compound and Airo commands apply as one batch, outside applyLocalEvent,
       // so they schedule the save themselves.
       schedulePersistentSnapshot(nextState);
@@ -7130,18 +5818,11 @@ export function AirboardPrototype({
       }
       const finalSelection = commit.selectionIds;
       refreshRealtimeSpeechKeyterms(nextState, finalSelection);
-      // Shapes from typed commands and the toolbar are selected as scene
-      // elements; the board selects one kind at a time, and Airo's own nodes win.
-      const annotationSelection = finalSelection.filter((id) => !isSceneOnlyElement(nextState, id));
-      if (annotationSelection.length === 0 && finalSelection.length > 0) {
+      // What the command left selected; an empty or stale list keeps the
+      // current selection.
+      if (finalSelection.length > 0 && finalSelection.every((id) => isActiveElement(nextState, id))) {
         selectSceneElements(finalSelection);
-      } else {
-        const primary = annotationSelection[annotationSelection.length - 1] ?? null;
-        setSelectedAnnotationIds(annotationSelection);
-        setSelectedAnnotationId(primary);
-        setLabelDraft(primary ? (nextState.strokes[primary]?.annotation?.label ?? "") : "");
       }
-      setEditingAnnotationId(null);
       setActiveObjectTool("select");
       setIntentCommandText("");
       setCommandFeedback(`Applied: ${pending.message}`);
@@ -7154,9 +5835,7 @@ export function AirboardPrototype({
       });
       voiceCorrectionPendingRef.current = null;
       pendingIntentRef.current = null;
-      setGhostAnnotation(null);
-      setGhostAnnotations([]);
-      setAlignmentGuides([]);
+      setGhostElement(null);
       if (pending.voiceTurnId) {
         reportVoiceTrace(pending.voiceTurnId, "action_applied", {
           actionCount: pending.commands.length,
@@ -7201,14 +5880,41 @@ export function AirboardPrototype({
     };
   }, [applyPendingIntent]);
 
+  /** The hand's (or mouse's) recent pointing, with the shape under it. */
+  const currentPointing = useCallback((): SpeechPointing | null => {
+    // The hand first: its recorder knows which shape it is over.
+    const hand = resolveHandPointing(handPointingSnapshotRef.current, {
+      now: Date.now(),
+      maxAgeMs: SPEECH_POINTING_MAX_AGE_MS,
+    });
+    if (hand.here) {
+      return { at: Date.now(), point: hand.here, targetId: hand.targetIds.at(-1) ?? null };
+    }
+    const point = lastGesturePointerRef.current;
+    if (!point || Date.now() - lastGesturePointerAtRef.current > SPEECH_POINTING_MAX_AGE_MS) return null;
+    const target = findSceneElementAtPoint(boardRef.current, point);
+    return { at: Date.now(), point: { ...point }, targetId: target?.id ?? null };
+  }, []);
+  currentPointingRef.current = currentPointing;
+  /** Called on the first sound of a new utterance. */
+  const captureSpeechStartPointing = useCallback(() => {
+    speechStartPointingRef.current = currentPointing();
+  }, [currentPointing]);
+
+  /** Names a stretch of speech; turn numbers restart with every stream. */
+  const voiceTurnName = useCallback(
+    (stream: string, turnIndex: number | undefined) =>
+      `${stream}:${turnIndex ?? `after-${finalsHeardRef.current}`}`,
+    [],
+  );
+
   /**
    * "here", "this" and "that": what was pointed at when speech began, the
    * shapes the hand visited while speaking ("this", then "that"), and what is
    * pointed at now. Read once, when the command is routed.
    */
-  const captureVoiceReference = useCallback((): VoiceReference => {
+  const peekVoiceReference = useCallback((): VoiceReference => {
     const started = speechStartPointingRef.current;
-    speechStartPointingRef.current = null;
     const now = currentPointingRef.current?.() ?? null;
     const visited = resolveHandPointing(handPointingSnapshotRef.current, {
       now: Date.now(),
@@ -7222,20 +5928,27 @@ export function AirboardPrototype({
       ].slice(-2),
     };
   }, []);
+  peekVoiceReferenceRef.current = peekVoiceReference;
+  const captureVoiceReference = useCallback((): VoiceReference => {
+    const reference = peekVoiceReference();
+    speechStartPointingRef.current = null;
+    return reference;
+  }, [peekVoiceReference]);
 
   const queueVoiceCommand = useCallback((command: string, traceContext?: VoiceCommandTraceContext) => {
     const voiceTurnId = traceContext?.voiceTurnId;
     // Captured now, never when the queued command runs.
     const reference = traceContext?.reference ?? captureVoiceReference();
-    const addressedBy: SemanticIntentAddressedBy | undefined =
-      traceContext?.wakePhrase === "push-to-talk"
-        ? "palm"
-        : traceContext?.wakePhrase === "hold-to-edit"
-          ? "hold"
-          : traceContext?.wakePhrase === "follow-up" || traceContext?.wakePhrase === "answer"
-            ? undefined
-            : "wake";
+    const addressedBy: SemanticIntentAddressedBy | undefined = voiceAddressedBy(
+      traceContext?.wakePhrase,
+    );
     const intentKey = createInteractionIntentKey(command);
+    const draftKey = traceContext?.draftKey;
+    const takenBack = () => {
+      if (!draftKey || !liveDrawing.isDismissed(draftKey)) return false;
+      if (voiceTurnId) reportVoiceTrace(voiceTurnId, "turn_completed", { outcome: "taken_back" });
+      return true;
+    };
     if (traceContext) {
       reportVoiceTrace(traceContext.voiceTurnId, "capture_metadata", {
         engine: traceContext.engine,
@@ -7255,9 +5968,15 @@ export function AirboardPrototype({
         command,
       });
     }
+    wakeCommandQueuePendingRef.current += 1;
     wakeCommandQueueRef.current = wakeCommandQueueRef.current
       .then(async () => {
-        const instruction = command.trim();
+        const heard = command.trim();
+        const instruction = heardVoiceCommand(heard);
+        // The panel is on the presented tab. Said without "Airo", these words
+        // may be the room's, so they aren't repeated unless they changed the board.
+        const shown = addressedBy ? wordsToShow(heard) : "";
+        if (takenBack()) return;
         if (voiceTurnId) {
           reportAttributedVoiceFollowUp("retry", voiceTurnId, intentKey);
           if (isExplicitInteractionCorrection(instruction)) {
@@ -7267,20 +5986,22 @@ export function AirboardPrototype({
         appendCopilotActivity({
           source: "Voice",
           title: "Final transcript",
-          detail: traceContext?.transcript?.trim() || instruction,
+          // Not the whole transcript, which can hold what was said before "Airo".
+          detail: shown || "Said without “Airo”, right after a command or question.",
           tone: "neutral",
         });
         voiceCorrectionPendingRef.current = null;
         // What Airo heard is shown as status, never put in the typing box:
         // a voice command is not a draft waiting for Send.
-        setSpeechHeardText(instruction);
+        setSpeechHeardText(shown);
+        setHeardCommandText(shown);
         setSpeechRecognitionStatus("interpreting");
-        setCommandFeedback(`Working on “${truncateSpeechTranscript(instruction)}”…`);
+        setCommandFeedback(shown ? `Working on “${truncateSpeechTranscript(shown)}”…` : "Working on that…");
         playAiroCue("heard");
         appendCopilotActivity({
           source: "Airo",
           title: "Understanding command",
-          detail: instruction,
+          detail: shown ? wordsToShow(instruction) : "Checking whether it was for the board.",
           tone: "active",
         });
         voiceAddressedByRef.current = { addressedBy };
@@ -7288,18 +6009,53 @@ export function AirboardPrototype({
         // A voice edit while the hand holds a v2 element applies after the grab.
         settleHandSceneMove();
         let outcome: IntentPreparationOutcome;
+        const draft = draftKey ? liveDrawing.start(draftKey) : null;
+        commandDraftRef.current = draft && { ...draft, newId: draft.ids() };
+        paintedWithoutDraftsRef.current = false;
         try {
+          const preparing = prepareIntentCommandWithSemanticRef.current?.(instruction, voiceTurnId);
+          commandDraftRef.current = null;
+          if (paintedWithoutDraftsRef.current) renderRef.current();
           outcome =
-            (await prepareIntentCommandWithSemanticRef.current?.(instruction, voiceTurnId)) ?? {
+            (await preparing) ?? {
               result: "rejected" as const,
               preparedText: instruction,
               source: "deterministic" as const,
               stepCount: 0,
             };
         } finally {
+          commandDraftRef.current = null;
           voiceReferenceRef.current = null;
           voiceAddressedByRef.current = null;
+          // A speculation for this turn that the preparer did not use (a
+          // fast rule handled the command after all) has nothing left to serve.
+          const speculation = semanticSpeculationRef.current!;
+          if (voiceTurnId && speculation.activeKey?.startsWith(`${voiceTurnId}\u0000`)) {
+            speculation.invalidate();
+          }
         }
+        if (takenBack()) return;
+        /** The draft makes way for the result in the frame that shows it. */
+        const closeCommand = () => {
+          const times = draftKey ? liveDrawing.settle(draftKey, instruction) : null;
+          const spokenAt = traceContext?.lastWordEndedAt;
+          if (!voiceTurnId || spokenAt === undefined) return;
+          const closedAt = Date.now();
+          const applied = outcome.result === "applied" || outcome.result === "previewed";
+          const sinceLastWord = (at: number | null | undefined) =>
+            applied ? Math.round((at ?? closedAt) - spokenAt) : null;
+          reportVoiceTrace(voiceTurnId, "turn_timing", {
+            lastWordToFirstDrawMs: sinceLastWord(times?.firstDrawnAt),
+            lastWordToRightMs: sinceLastWord(times?.rightAt),
+            lastWordToClosedMs: Math.round(closedAt - spokenAt),
+            liveDrawing: draftKey !== undefined,
+            result: outcome.result,
+            source: outcome.source,
+            trigger: traceContext?.trigger,
+          });
+        };
+        // A plan from the AI lands on the next animation frame.
+        if (outcome.result !== "previewed") closeCommand();
         // Commands commit instantly inside the preparer — there is no pending
         // plan to confirm and no "did you mean?" prompt. Airo applies its best
         // interpretation automatically; a turn that produced nothing to apply
@@ -7327,6 +6083,7 @@ export function AirboardPrototype({
         }
         // Let the preparer's own status line render, then read it back.
         await nextAnimationFrame();
+        if (outcome.result === "previewed") closeCommand();
         if (outcome.result === "rejected") {
           const question = pendingSemanticClarificationRef.current?.request.question;
           if (question) {
@@ -7335,13 +6092,17 @@ export function AirboardPrototype({
             showAiroNotice({ tone: "question", detail: question });
             playAiroCue("question");
           } else {
-            const reason = commandFeedbackRef.current;
-            showAiroNotice({
-              tone: "warning",
-              detail: reason && !reason.startsWith("Working on")
-                ? `${reason} Say it again in other words.`
-                : "Didn't get that. Say it again in other words.",
-            });
+            const status = commandFeedbackRef.current;
+            const reason = status.startsWith("Working on") ? "" : status;
+            const detail =
+              reason && (outcome.saysWhatToDo || !diagramVisibleRef.current)
+                ? reason
+                : addressedBy || outcome.forTheBoard
+                  ? `${reason || "Didn't get that."} Say it again in other words.`
+                  : "Didn't get that. If it was for Airo, start with “Airo” and say it again.";
+            // The reason can quote what was said.
+            if (!addressedBy && !outcome.forTheBoard) setCommandFeedback(detail);
+            showAiroNotice({ tone: "warning", detail });
             playAiroCue("failed");
           }
           appendCopilotActivity({
@@ -7352,6 +6113,7 @@ export function AirboardPrototype({
           });
         } else {
           playAiroCue("applied");
+          if (!shown) setSpeechHeardText(wordsToShow(heard));
         }
         // The follow-up window counts from the visible result, and only a
         // command that worked opens it.
@@ -7385,8 +6147,14 @@ export function AirboardPrototype({
           detail: "Say the command again.",
           tone: "warning",
         });
+      })
+      .finally(() => {
+        if (draftKey) liveDrawing.settle(draftKey, "");
+        wakeCommandQueuePendingRef.current -= 1;
+        // A command held while this one ran can now plan ahead.
+        if (wakeCommandQueuePendingRef.current === 0) speculateHeldVoiceCommandRef.current?.();
       });
-  }, [appendCopilotActivity, captureVoiceReference, reportAttributedVoiceFollowUp, reportVoiceTrace, settleHandSceneMove, showAiroNotice, voiceRouter]);
+  }, [appendCopilotActivity, captureVoiceReference, liveDrawing, reportAttributedVoiceFollowUp, reportVoiceTrace, settleHandSceneMove, showAiroNotice, voiceRouter]);
 
   /** Mirrors the router's gate state into the pill UI. */
   const syncVoiceGateUi = useCallback(() => {
@@ -7407,19 +6175,27 @@ export function AirboardPrototype({
   }, [voiceRouter]);
 
   /**
-   * The panel is on the presented tab, so it only ever shows speech meant for
-   * Airo: a gate is open, the wake word was said, or a follow-up is expected.
-   * Everything else in the room stays off screen.
+   * The panel and the board are on the presented tab, so only the command
+   * itself ever shows there: never what was said around it, before Airo's name
+   * or after. An answer or a follow-up needs no "Airo", so it could be anything
+   * said in the room; see `queueVoiceCommand`.
    */
   const showHeardSpeech = useCallback(
     (transcript: string) => {
-      const addressed =
-        voiceRouter.snapshot !== null ||
-        voiceRouter.expectsFollowUp?.() === true ||
-        classifyBrowserWakeTranscript(transcript).wakeDetected;
-      setSpeechHeardText(addressed ? transcript : "");
+      const heard = (decisions: readonly { command: string; channel: string }[]) =>
+        decisions
+          .filter(({ channel }) => channel !== "answer" && channel !== "follow-up")
+          .map(({ command }) => wordsToShow(command, { finished: false }))
+          .join(". ");
+      const peeked = voiceRouter.peek(transcript);
+      setSpeechHeardText(heard(peeked));
+      if (!liveDrawingOnRef.current) return;
+      const { decisions, mayJoin } = liveDrawing.stillMeant(peeked);
+      const joins =
+        mayJoin && voiceCoalescer.previewContinuation(transcript, decisions[0] ?? null) !== null;
+      setHeardCommandText(decisions.length > 0 ? heard(decisions) : joins ? wordsToShow(transcript) : "");
     },
-    [voiceRouter],
+    [liveDrawing, voiceCoalescer, voiceRouter],
   );
 
   const openVoiceGate = useCallback(
@@ -7427,29 +6203,35 @@ export function AirboardPrototype({
       voiceRouter.openGate(gate);
       voiceCoalescer.setGateOpen(true);
       syncVoiceGateUi();
-      const micArmed = Boolean(speechSessionRef.current);
       // Only the tab in use wakes: a second visible window sees the same palm.
-      if (!micArmed && voiceDroppedRef.current && voiceOwnerRef.current && startVoiceCommandRef.current) {
+      if (
+        !speechSessionRef.current &&
+        voiceEndRef.current?.wakeable &&
+        voiceOwnerRef.current &&
+        startVoiceCommandRef.current
+      ) {
         // Voice paused or dropped on its own; an open palm means the person
         // wants to talk, so wake it. The gate stays open for the command.
         startVoiceCommandRef.current();
         setCommandFeedback("Waking Airo's voice… speak once it's listening.");
         return;
       }
+      const microphone = microphoneRef.current;
+      const hears = microphone?.kind === "listening";
       if (gate.mode === "ptt") {
         setCommandFeedback(
-          micArmed
+          hears
             ? "Open palm recognized — speak a board command, then relax your hand."
-            : `Open palm recognized, but Airo's voice is off: ${voiceOffReasonRef.current}`,
+            : `Open palm recognized. ${microphone?.detail ?? ""}`,
         );
         return;
       }
       const label =
         (gate.strokeId && boardTargetLabel(boardRef.current, gate.strokeId)) || "this object";
       setCommandFeedback(
-        micArmed
+        hears
           ? `Editing “${label}”: say “rename to …”, “delete”, “duplicate”, or “connect to …”.`
-          : `Holding “${label}”, but Airo's voice is off: ${voiceOffReasonRef.current}`,
+          : `Holding “${label}”. ${microphone?.detail ?? ""}`,
       );
     },
     [syncVoiceGateUi, voiceCoalescer, voiceRouter],
@@ -7512,9 +6294,24 @@ export function AirboardPrototype({
   );
 
   const runVoiceDecision = useCallback(
-    (decision: VoiceRouteDecision, metadata: VoiceDecisionMetadata) => {
+    (
+      decision: VoiceRouteDecision,
+      metadata: VoiceDecisionMetadata,
+      flushInfo?: VoiceCoalescerFlushInfo,
+    ) => {
+      const voiceTurnId = metadata.voiceTurnId ?? crypto.randomUUID();
+      if (flushInfo) {
+        reportVoiceTrace(voiceTurnId, "coalescer_flushed", {
+          heldMs: flushInfo.heldMs,
+          merged: flushInfo.merged,
+          mergeCount: flushInfo.mergeCount,
+          flushReason: flushInfo.flushReason,
+          lastInterimAgoMs: flushInfo.lastInterimAgoMs,
+          channel: voiceTraceChannel(decision),
+        });
+      }
       queueVoiceCommand(decision.command, {
-        voiceTurnId: metadata.voiceTurnId ?? crypto.randomUUID(),
+        voiceTurnId,
         transcript: decision.transcript,
         wakePhrase: decision.wakePhrase,
         engine: metadata.engine,
@@ -7523,11 +6320,142 @@ export function AirboardPrototype({
         confidence: metadata.confidence,
         turnIndex: metadata.turnIndex,
         reference: metadata.reference,
+        draftKey: metadata.draftKey,
+        lastWordEndedAt: metadata.lastWordEndedAt,
+        trigger: metadata.trigger,
       });
     },
-    [queueVoiceCommand],
+    [queueVoiceCommand, reportVoiceTrace],
   );
   runVoiceDecisionRef.current = runVoiceDecision;
+
+  /**
+   * Starts the planner call for a voice command that has not run yet (see
+   * semanticSpeculation.ts). It only predicts; nothing here touches the
+   * board, though live drawing may show the answer as a draft. It speculates
+   * only when no other voice command or planner call is running, and only for
+   * a command every fast rule would pass to the planner. The command's own
+   * run later builds its request as usual and uses this answer only when the
+   * two requests are identical.
+   */
+  const speculateVoiceCommand = (spoken: {
+    command: string;
+    voiceTurnId: string;
+    wakePhrase: string;
+    reference: VoiceReference;
+    draftKey?: string | undefined;
+  }) => {
+    const { voiceTurnId, reference, draftKey } = spoken;
+    if (wakeCommandQueuePendingRef.current > 0 || semanticPlannerInFlightRef.current > 0) return;
+    const semanticConfig = semanticIntentConfigRef.current;
+    if (!semanticConfig?.available || !diagramVisibleRef.current) return;
+    const instruction = spoken.command.trim();
+    if (microphoneCommand(instruction)) return;
+    const parserIssue = predictSemanticPlannerIssue(
+      instruction,
+      boardRef.current,
+      selectedElementIdsRef.current,
+    );
+    if (!parserIssue) return;
+    const pendingClarificationRecord = pendingSemanticClarificationRef.current;
+    const pendingClarificationIsCurrent =
+      pendingClarificationRecord !== null &&
+      Date.now() - pendingClarificationRecord.askedAt <= CLARIFICATION_ANSWER_MS;
+    const semanticModel =
+      selectedSemanticIntentModelRef.current || semanticConfig.defaultModel;
+    const request = composeSemanticRequestOptions({
+      apiBaseUrl: AIRBOARD_API_URL,
+      accessToken: effectiveAccessToken,
+      voiceTurnId,
+      transcript: instruction,
+      parserIssue,
+      context: buildSemanticIntentContext(
+        boardRef.current,
+        currentSemanticSelectionIds(),
+        plannerRequestHasPointer(reference, null),
+      ),
+      pendingClarification: pendingClarificationIsCurrent
+        ? pendingClarificationRecord.request
+        : undefined,
+      model: semanticModel,
+      addressedBy: voiceAddressedBy(spoken.wakePhrase),
+    });
+    const started = semanticSpeculationRef.current!.start({
+      key: semanticSpeculationKey(voiceTurnId, instruction),
+      generation: semanticIntentRequestIdRef.current,
+      fingerprint: semanticRequestFingerprint(request),
+      clarification: pendingClarificationIsCurrent ? pendingClarificationRecord : null,
+      run: (signal) => {
+        const answer = resolveSemanticIntent({ ...request, signal });
+        if (draftKey) {
+          answer.then(
+            ({ outcome, plan }) => {
+              if (outcome !== "already_satisfied" && plan?.status === "resolved") {
+                activeLiveDrawing()?.showPlan(draftKey, instruction, plan);
+              }
+            },
+            () => undefined,
+          );
+        }
+        return answer;
+      },
+    });
+    if (started) {
+      reportVoiceTrace(voiceTurnId, "semantic_request", {
+        speculative: true,
+        parserIssue,
+        provider: semanticConfig.provider,
+        model: semanticModel,
+      });
+    }
+  };
+  /** For the held command, while the coalescer waits for a continuation. */
+  speculateHeldVoiceCommandRef.current = () => {
+    const decision = voiceCoalescer.pending;
+    const { voiceTurnId, reference, draftKey } = heldVoiceMetaRef.current ?? {};
+    if (!decision || !voiceTurnId || !reference) return;
+    speculateVoiceCommand({
+      command: heardVoiceCommand(decision.command),
+      voiceTurnId,
+      wakePhrase: decision.wakePhrase,
+      reference,
+      draftKey,
+    });
+  };
+  /** For the sentence being spoken, once it seems complete. */
+  planSpokenSentenceRef.current = () => {
+    const sentence = activeLiveDrawing()?.settledSentence();
+    const voiceTurnId = voiceCaptureInteractionIdRef.current;
+    if (!sentence || !voiceTurnId || voiceCoalescer.pending) return;
+    if (plannedAheadRef.current.voiceTurnId !== voiceTurnId) {
+      plannedAheadRef.current = { voiceTurnId, commands: [] };
+    }
+    const { commands } = plannedAheadRef.current;
+    if (commands.length >= MAX_PLANS_WHILE_SPEAKING || commands.includes(sentence.command)) return;
+    commands.push(sentence.command);
+    speculateVoiceCommand({
+      command: sentence.command,
+      voiceTurnId,
+      wakePhrase: sentence.wakePhrase,
+      reference: peekVoiceReference(),
+      draftKey: sentence.key,
+    });
+  };
+
+  /** More words joined the held command: it ends when they do. */
+  const extendHeldVoiceCommand = useCallback(
+    (added: Pick<VoiceDecisionMetadata, "draftKey" | "lastWordEndedAt" | "trigger">) => {
+      const held = heldVoiceMetaRef.current;
+      const command = voiceCoalescer.pending?.command;
+      if (!held || command === undefined) return;
+      held.lastWordEndedAt = added.lastWordEndedAt;
+      held.trigger = added.trigger;
+      // Live drawing may have been switched on since the first words.
+      held.draftKey ??= added.draftKey;
+      if (held.draftKey) liveDrawing.hold(held.draftKey, command, added.draftKey);
+    },
+    [liveDrawing, voiceCoalescer],
+  );
 
   /**
    * Every routed command passes through the coalescer, which holds it for a
@@ -7536,6 +6464,11 @@ export function AirboardPrototype({
    */
   const dispatchVoiceDecision = useCallback(
     (decision: VoiceRouteDecision, metadata: VoiceDecisionMetadata) => {
+      if (microphoneCommand(decision.command) === "mute") {
+        if (metadata.draftKey) liveDrawing.settle(metadata.draftKey, "");
+        setMicrophoneMutedRef.current?.(true);
+        return;
+      }
       const withReference: VoiceDecisionMetadata = {
         ...metadata,
         reference: metadata.reference ?? captureVoiceReference(),
@@ -7543,14 +6476,21 @@ export function AirboardPrototype({
       // Nothing held means no metadata either (a cancel may have dropped the
       // held command), so a stale record never labels this one.
       if (!voiceCoalescer.pending) heldVoiceMetaRef.current = null;
+      const heldBefore = heldVoiceMetaRef.current;
       incomingVoiceMetaRef.current = withReference;
       voiceCoalescer.push(decision);
       incomingVoiceMetaRef.current = null;
-      if (voiceCoalescer.pending && !heldVoiceMetaRef.current) {
+      if (!voiceCoalescer.pending) return;
+      if (heldBefore && heldVoiceMetaRef.current === heldBefore) {
+        extendHeldVoiceCommand(withReference);
+      } else {
         heldVoiceMetaRef.current = withReference;
+        if (withReference.draftKey) {
+          liveDrawing.hold(withReference.draftKey, voiceCoalescer.pending.command);
+        }
       }
     },
-    [captureVoiceReference, voiceCoalescer],
+    [captureVoiceReference, extendHeldVoiceCommand, liveDrawing, voiceCoalescer],
   );
 
   /**
@@ -7568,8 +6508,15 @@ export function AirboardPrototype({
         model?: string | undefined;
         confidence?: number | undefined;
         turnIndex?: number | undefined;
+        /** Names the stretch of speech, as in noteVoiceInterim. */
+        turn?: string | undefined;
+        lastWordEndedAt?: number | undefined;
+        trigger?: string | undefined;
       },
     ): { routed: boolean; wakeDetected: boolean; voiceTurnId: string } => {
+      const { turn = voiceTurnName("", undefined), ...decisionMetadata } = metadata;
+      lastFinalTurnRef.current = turn;
+      finalsHeardRef.current += 1;
       const voiceTurnId =
         metadata.voiceTurnId ??
         voiceCaptureInteractionIdRef.current ??
@@ -7583,13 +6530,28 @@ export function AirboardPrototype({
       });
       const { decisions, wakeDetected } = voiceRouter.handleFinalTranscript(transcript);
       syncVoiceGateUi();
+      const draftKeys = activeLiveDrawing()?.closeTurn(turn, decisions);
+      if (draftKeys === null) {
+        // The sentence was dealt with while it was being spoken: Undo took it back.
+        speechStartPointingRef.current = null;
+        setSpeechRecognitionStatus("waiting");
+        reportVoiceTrace(voiceTurnId, "turn_completed", { outcome: "taken_back" });
+        return { routed: true, wakeDetected, voiceTurnId };
+      }
       // One sentence, one pointing record, shared by every command in it.
       const reference = decisions.length > 0 ? captureVoiceReference() : undefined;
-      for (const decision of decisions) {
-        dispatchVoiceDecision(decision, { ...metadata, voiceTurnId, reference });
-      }
+      decisions.forEach((decision, index) => {
+        const draftKey = draftKeys?.[index];
+        if (draftKey === null) return;
+        dispatchVoiceDecision(decision, { ...decisionMetadata, voiceTurnId, reference, draftKey });
+      });
       // Speech after a pause that finishes the held command ("called Orders").
       const continued = decisions.length === 0 && voiceCoalescer.offerContinuation(transcript);
+      if (continued) extendHeldVoiceCommand(decisionMetadata);
+      else if (decisions.length === 0 && voiceCoalescer.pending && heldVoiceMetaRef.current?.draftKey) {
+        // The words did not join after all; the draft goes back without them.
+        liveDrawing.hold(heldVoiceMetaRef.current.draftKey, voiceCoalescer.pending.command);
+      }
       reportVoiceTrace(voiceTurnId, "routing", {
         routed: decisions.length > 0 || continued,
         wakeDetected,
@@ -7599,13 +6561,46 @@ export function AirboardPrototype({
       return { routed: decisions.length > 0 || continued, wakeDetected, voiceTurnId };
     },
     [
+      activeLiveDrawing,
       captureVoiceReference,
       dispatchVoiceDecision,
+      extendHeldVoiceCommand,
+      liveDrawing,
       reportVoiceTrace,
       syncVoiceGateUi,
       voiceCoalescer,
       voiceRouter,
+      voiceTurnName,
     ],
+  );
+
+  /** The words heard so far of the sentence being spoken. */
+  const noteVoiceInterim = useCallback(
+    (transcript: string, turn: string) => {
+      if (!voiceCaptureInteractionIdRef.current) {
+        captureSpeechStartPointing();
+        const voiceTurnId = crypto.randomUUID();
+        voiceCaptureInteractionIdRef.current = voiceTurnId;
+        reportVoiceTrace(voiceTurnId, "capture_started", {
+          engine: "realtime",
+          surface: "standalone",
+          source: "browser_media",
+          continuedSession: true,
+        });
+      }
+      voiceRouter.noteSpeechActivity();
+      // A wake word heard in a new turn's interim starts the next command,
+      // so the held one runs at once. A late interim of the turn that was
+      // just finalized is only activity.
+      voiceCoalescer.noteSpeechActivity(
+        coalescerInterimText(transcript, turn, lastFinalTurnRef.current),
+      );
+      activeLiveDrawing()?.noteInterim(turn, transcript);
+      planSpokenSentenceRef.current();
+      showHeardSpeech(transcript);
+      setSpeechRecognitionStatus("hearing");
+    },
+    [activeLiveDrawing, captureSpeechStartPointing, reportVoiceTrace, showHeardSpeech, voiceCoalescer, voiceRouter],
   );
 
   /**
@@ -7673,11 +6668,20 @@ export function AirboardPrototype({
         model?: string;
         confidence?: number;
         turnIndex?: number;
+        lastWordEndedAt?: number;
+        trigger?: string;
       }) => {
+        const turn = voiceTurnName("test", event.turnIndex);
+        if (event.type === "transcription.partial" && event.transcript?.trim()) {
+          noteVoiceInterim(event.transcript, turn);
+        }
         if (event.type !== "transcription.final" || !event.transcript?.trim()) {
           return { routed: false, wakeDetected: false };
         }
         return routeFinalTranscript(event.transcript, {
+          turn,
+          lastWordEndedAt: event.lastWordEndedAt,
+          trigger: event.trigger,
           engine: "realtime",
           provider: event.provider,
           model: event.model,
@@ -7711,7 +6715,9 @@ export function AirboardPrototype({
       resetVoiceRouting: () => {
         voiceRouter.reset();
         voiceCoalescer.cancel();
+        semanticSpeculationRef.current?.invalidate();
         heldVoiceMetaRef.current = null;
+        liveDrawing.stop();
         setVoiceGate(null);
       },
       getViewport: () => ({ ...boardViewportRef.current }),
@@ -7722,7 +6728,7 @@ export function AirboardPrototype({
         const gestureSummary =
           gestureTraceJournalRef.current?.summary() ?? null;
         return {
-          selectionIds: [...selectedAnnotationIdsRef.current],
+          selectionIds: [...selectedElementIdsRef.current],
           viewport: { ...boardViewportRef.current },
           gestureOwner:
             [...gestureTrace]
@@ -7733,6 +6739,9 @@ export function AirboardPrototype({
           gestureSummary,
           voiceStages: structuredClone(voiceTraceJournalRef.current),
           undoDepth: undoStackRef.current.length,
+          // What is on screen but not on the board.
+          liveDrawing: liveDrawingOnRef.current,
+          draftedElementIds: liveDrawing.draftedIds(),
           pendingInteraction: pendingIntentRef.current
             ? {
                 requestText: pendingIntentRef.current.requestText,
@@ -7757,7 +6766,7 @@ export function AirboardPrototype({
       },
       getCatalogGestureState: () => {
         const interaction = objectInteractionRef.current;
-        const ghostBounds = ghostAnnotation?.annotation.bounds;
+        const ghostBounds = ghostElement?.transform;
         return {
           openCatalogId,
           activeTool: activeObjectTool,
@@ -7779,7 +6788,6 @@ export function AirboardPrototype({
             : null,
           activeCreationTool: activeCreationToolRef.current,
           selectedElementIds: [...selectedElementIdsRef.current],
-          selectedAnnotationIds: [...selectedAnnotationIdsRef.current],
         };
       },
       getHandPointingSnapshot: () => structuredClone(handPointingSnapshotRef.current),
@@ -7790,29 +6798,14 @@ export function AirboardPrototype({
         render();
       },
       getBoardSummary: () => {
-        const committed = Object.values(boardRef.current.strokes).filter(
-          (stroke) => stroke.status === "committed" && stroke.annotation,
-        );
         const sceneElements = Object.values(boardRef.current.elements)
-          .filter((element) => element.status === "active" && !element.legacyStrokeId)
+          .filter((element) => element.status === "active")
           .sort((left, right) => left.zIndex - right.zIndex);
         return {
-          objectCount: committed.length + sceneElements.length,
-          labels: [
-            ...committed.map((stroke) => stroke.annotation?.label ?? ""),
-            ...sceneElements.map(sceneElementReferenceLabel),
-          ],
-          positions: [
-            ...committed.map((stroke) => {
-              const bounds = stroke.annotation?.bounds;
-              return bounds
-                ? { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 }
-                : null;
-            }),
-            ...sceneElements.map(elementCenter),
-          ],
-          selectedCount:
-            selectedAnnotationIdsRef.current.length + selectedElementIdsRef.current.length,
+          objectCount: sceneElements.length,
+          labels: sceneElements.map(sceneElementReferenceLabel),
+          positions: sceneElements.map(elementCenter),
+          selectedCount: selectedElementIdsRef.current.length,
           boardSessionId: boardSessionIdRef.current,
           syncStatus: boardSyncStatusRef.current,
         };
@@ -7825,8 +6818,10 @@ export function AirboardPrototype({
     activeObjectTool,
     voiceCoalescer,
     currentViewportLimits,
-    ghostAnnotation,
+    ghostElement,
     handleGesture,
+    liveDrawing,
+    noteVoiceInterim,
     openVoiceGate,
     openCatalogId,
     processDetectedHandsForTest,
@@ -7838,6 +6833,7 @@ export function AirboardPrototype({
     setDiagramVisibility,
     undoLastAction,
     voiceRouter,
+    voiceTurnName,
   ]);
 
   // Voice starts as the board opens, so it can connect just after a first
@@ -7846,54 +6842,41 @@ export function AirboardPrototype({
     setCommandFeedback((current) => (current.startsWith("Applied:") ? current : text));
   }, []);
 
-  /** The hand's (or mouse's) recent pointing, with the shape under it. */
-  const currentPointing = useCallback((): SpeechPointing | null => {
-    // The hand first: its recorder knows which shape it is over.
-    const hand = resolveHandPointing(handPointingSnapshotRef.current, {
-      now: Date.now(),
-      maxAgeMs: SPEECH_POINTING_MAX_AGE_MS,
-    });
-    if (hand.here) {
-      return { at: Date.now(), point: hand.here, targetId: hand.targetIds.at(-1) ?? null };
-    }
-    const point = lastGesturePointerRef.current;
-    if (!point || Date.now() - lastGesturePointerAtRef.current > SPEECH_POINTING_MAX_AGE_MS) return null;
-    const target = findSceneElementAtPoint(boardRef.current, point);
-    return { at: Date.now(), point: { ...point }, targetId: target?.id ?? null };
-  }, []);
-  currentPointingRef.current = currentPointing;
-  /** Called on the first sound of a new utterance. */
-  const captureSpeechStartPointing = useCallback(() => {
-    speechStartPointingRef.current = currentPointing();
-  }, [currentPointing]);
+  /**
+   * Ends the running voice session. Commands already heard in full still run;
+   * the sentence being spoken is dropped with "abort", or finished with "stop".
+   */
+  const stopVoice = useCallback(
+    (how: "stop" | "abort") => {
+      const session = speechSessionRef.current;
+      if (!session) return;
+      // Cleared first: a session that has not opened its socket can report its
+      // end at once, and that must not look like a provider closing it.
+      speechSessionRef.current = null;
+      session[how]();
+      if (!voiceCoalescer.flush() && wakeCommandQueuePendingRef.current === 0) {
+        semanticSpeculationRef.current?.invalidate();
+      }
+      voiceRouter.reset();
+      voiceCaptureInteractionIdRef.current = null;
+      liveDrawing.stop();
+      clearCannotHear();
+      setVoiceGate(null);
+      setVoiceLink("off");
+      setAudioHeld(false);
+      setInputMuted(false);
+      setSpeechHeardText("");
+      setHeardCommandText("");
+      setSpeechRecognitionStatus((current) => (current === "interpreting" ? current : "idle"));
+    },
+    [clearCannotHear, liveDrawing, voiceCoalescer, voiceRouter],
+  );
 
   const startVoiceCommand = useCallback(() => {
-    const activeSession = speechSessionRef.current;
-    if (activeSession) {
-      semanticIntentRequestIdRef.current += 1;
-      speechSessionRef.current = null;
-      // Clear ownership before stop(): a session that has not opened its socket
-      // can report "stopped" synchronously. That intentional stop must never be
-      // mistaken for an unexpected provider close.
-      activeSession.stop();
-      markVoiceDropped(false);
-      voiceRouter.reset();
-      voiceCoalescer.cancel();
-      heldVoiceMetaRef.current = null;
-      setVoiceGate(null);
-      setSpeechArmed(false);
-      setSpeechRecognitionStatus("idle");
-      setCommandFeedback("Airo stopped. Typed commands remain available.");
-      return;
-    }
-
-    if (!speechSupported || speechEngine === "loading" || speechEngine === "unavailable") {
+    if (speechSessionRef.current || isMicrophoneMuted()) return;
+    if (!speechSupported || microphoneRef.current?.kind === "off") {
       setSpeechRecognitionStatus("error");
-      setCommandFeedback(
-        speechEngine === "loading"
-          ? "Checking the realtime transcription service…"
-          : "Realtime voice is not configured. Add a provider key to the Airboard API; typed commands still work.",
-      );
+      setCommandFeedback(microphoneRef.current?.detail ?? "");
       return;
     }
 
@@ -7957,12 +6940,22 @@ export function AirboardPrototype({
         });
       }
       if (!classification.wakeDetected) {
-        // Room talk: nothing to show or say. It isn't echoed to the presented
-        // tab, and it doesn't replace Airo's last result or question.
+        // Room talk is never echoed to the presented tab, and doesn't replace
+        // Airo's last result or question. A sentence that reads as a board
+        // command gets a reminder of how to address Airo, without its words.
         setSpeechRecognitionStatus("waiting");
+        if (
+          wakeWordHintsRef.current.shown < WAKE_WORD_HINTS_PER_VISIT &&
+          Date.now() - wakeWordHintsRef.current.at >= WAKE_WORD_HINT_EVERY_MS &&
+          soundsMeantForAiro(transcript)
+        ) {
+          wakeWordHintsRef.current = { at: Date.now(), shown: wakeWordHintsRef.current.shown + 1 };
+          showAiroNotice({ tone: "question", detail: "Was that for Airo? Start with its name, like “Airo, add a user”." });
+        }
       } else if (classification.commands.length === 0) {
         setSpeechRecognitionStatus("wake-detected");
-        setCommandFeedback("Airo heard the wake word. Say the diagram command now.");
+        setCommandFeedback("Airo is listening. Say what to draw.");
+        showAiroNotice({ tone: "question", detail: "Yes? Say what to draw, like “add a user”." });
       }
       reportVoiceTrace(voiceTurnId, "feedback", {
         category: classification.wakeDetected ? "wake_only" : "wake_missing",
@@ -7973,6 +6966,18 @@ export function AirboardPrototype({
       });
     };
 
+    // A board can stay open for days: pick up switches the API changed since.
+    if (Date.now() - voiceConfigLoadedAtRef.current > VOICE_CONFIG_MAX_AGE_MS) {
+      voiceConfigLoadedAtRef.current = Date.now();
+      void fetchRealtimeTranscriptionConfig(AIRBOARD_API_URL)
+        .then((config) => {
+          if (!boardMountedRef.current) return;
+          setRealtimeTranscriptionConfig(config);
+          voiceConfigLoadRef.current = Promise.resolve(config);
+        })
+        .catch(() => undefined);
+    }
+
     const captureVoiceTurnId = crypto.randomUUID();
     voiceCaptureInteractionIdRef.current = captureVoiceTurnId;
     reportVoiceTrace(captureVoiceTurnId, "capture_started", {
@@ -7981,13 +6986,16 @@ export function AirboardPrototype({
       source: "browser_media",
     });
 
-    markVoiceDropped(false);
+    setVoiceEnd(null);
     let realtimeSession: RealtimeSpeechSession | null = null;
+    /** The fault that ended this session, for the microphone button. */
+    let fault: { message: string; microphone: boolean } | null = null;
     // Why this session's stream is reconnecting, until it listens again,
     // and whether it has listened yet: a retry before the first listen is
     // still the first connection, with its first-run hint.
     let reconnectCause: RealtimeSpeechReconnectCause | null = null;
     let listenedOnce = false;
+    const sessionNumber = (voiceSessionNumberRef.current += 1);
     realtimeSession = createRealtimeSpeechSession(
       {
         onReady: (metadata) => {
@@ -7999,24 +7007,47 @@ export function AirboardPrototype({
             model: metadata.model,
             sampleRate: metadata.sampleRate,
           });
-          setSpeechArmed(true);
           setSpeechRecognitionStatus("waiting");
           showVoiceStartFeedback("Starting Airo's voice…");
+        },
+        onHearingSound: (hearing) => {
+          // Straight to the button: the board has nothing to redraw for it.
+          microphoneButtonRef.current?.toggleAttribute("data-hearing", hearing);
+        },
+        onAudioHeld: (held) => {
+          setAudioHeld(held);
+          if (held) showCannotHear("Airo can't hear you yet. Click anywhere on the board to start the microphone.");
+          else clearCannotHear();
+        },
+        onInputMuted: (muted) => {
+          setInputMuted(muted);
+          // Said once. Many people mute this way all through a meeting, and
+          // the microphone button shows it anyway.
+          if (muted && !inputMuteToldRef.current) {
+            inputMuteToldRef.current = true;
+            showAiroNotice({ tone: "warning", detail: INPUT_MUTED_MESSAGE });
+          }
         },
         onListening: (listening) => {
           if (listening) {
             void refreshStandaloneMediaPermissions();
+            setVoiceLink("listening");
+            setMicrophoneDeclined(false);
             setSpeechRecognitionStatus("waiting");
-            const resumedFrom = listenedOnce ? reconnectCause : null;
+            clearCannotHear();
+            const wasLost =
+              voiceFaultToldRef.current || (listenedOnce && reconnectCause !== null && reconnectCause !== "rollover");
+            const rolledOver = listenedOnce && reconnectCause === "rollover";
             reconnectCause = null;
             listenedOnce = true;
-            if (resumedFrom) {
-              // A time-limit rollover is silent; after a drop, say voice is back.
-              if (resumedFrom !== "rollover") {
-                setCommandFeedback("Airo is listening again.");
-              }
-              return;
+            voiceFaultToldRef.current = false;
+            voiceRetriesRef.current = 0;
+            // A time-limit rollover is silent; after a drop, say voice is back.
+            if (wasLost) {
+              setCommandFeedback("Airo is listening again.");
+              showAiroNotice({ tone: "info", detail: "Airo is listening again." });
             }
+            if (wasLost || rolledOver) return;
             // Voice now starts as the board opens, so it can connect just
             // after a first typed command; keep that command's result.
             showVoiceStartFeedback("Airo is listening. Say “Airo, add a user.”");
@@ -8027,22 +7058,8 @@ export function AirboardPrototype({
           setCommandFeedback(warning.message);
           showAiroNotice({ tone: "warning", detail: warning.message });
         },
-        onInterim: (transcript) => {
-          if (!voiceCaptureInteractionIdRef.current) {
-            captureSpeechStartPointing();
-            const voiceTurnId = crypto.randomUUID();
-            voiceCaptureInteractionIdRef.current = voiceTurnId;
-            reportVoiceTrace(voiceTurnId, "capture_started", {
-              engine: "realtime",
-              surface: "standalone",
-              source: "browser_media",
-              continuedSession: true,
-            });
-          }
-          voiceRouter.noteSpeechActivity();
-          voiceCoalescer.noteSpeechActivity();
-          showHeardSpeech(transcript);
-          setSpeechRecognitionStatus("hearing");
+        onInterim: (transcript, event) => {
+          noteVoiceInterim(transcript, voiceTurnName(`${sessionNumber}:${event.streamEpoch}`, event.turnIndex));
         },
         onFinal: (transcript, event) => {
           const metadata = realtimeSession?.getMetadata();
@@ -8057,7 +7074,12 @@ export function AirboardPrototype({
           // the wake word, and one transcript routes at most one command.
           const { routed, voiceTurnId } = routeFinalTranscript(
             transcript,
-            traceMetadata,
+            {
+              ...traceMetadata,
+              turn: voiceTurnName(`${sessionNumber}:${event.streamEpoch}`, event.turnIndex),
+              lastWordEndedAt: event.lastWordEndedAt,
+              trigger: event.trigger,
+            },
           );
           reportFinalTranscript(transcript, routed, {
             ...traceMetadata,
@@ -8067,6 +7089,17 @@ export function AirboardPrototype({
         },
         onReconnecting: (cause) => {
           reconnectCause = cause;
+          liveDrawing.dropUnfinished();
+          if (cause !== "rollover") {
+            setVoiceLink("reconnecting");
+            if (!voiceFaultToldRef.current) {
+              showCannotHear(
+                cause === "busy"
+                  ? "Airo's voice is busy, so it can't hear you yet. Trying again…"
+                  : "Airo can't hear you right now. Reconnecting…",
+              );
+            }
+          }
           setSpeechRecognitionStatus("waiting");
           if (cause === "busy") {
             setCommandFeedback(
@@ -8076,10 +7109,20 @@ export function AirboardPrototype({
             setCommandFeedback("Reconnecting Airo's voice…");
           }
         },
-        onError: (message) => {
+        onError: (message, code, detail) => {
+          // The service refused one thing, such as a word list, and still hears.
+          if (detail?.stillListening) return;
           void refreshStandaloneMediaPermissions();
+          const explained = voiceFaultMessage(message, code);
+          fault = { message: explained, microphone: code === "MICROPHONE_UNAVAILABLE" };
           setSpeechRecognitionStatus("error");
-          setCommandFeedback(message);
+          setCommandFeedback(explained);
+          clearCannotHear();
+          // On the board itself: the panel is often hidden. Automatic retries stay quiet.
+          if (!voiceFaultToldRef.current) {
+            voiceFaultToldRef.current = true;
+            showAiroNotice({ tone: "warning", detail: explained });
+          }
         },
         onAudioDropped: () => {
           const voiceTurnId =
@@ -8108,30 +7151,28 @@ export function AirboardPrototype({
           }
           voiceRouter.reset();
           voiceCoalescer.cancel();
+          liveDrawing.stop();
+          clearCannotHear();
+          semanticSpeculationRef.current?.invalidate();
           heldVoiceMetaRef.current = null;
           setVoiceGate(null);
           speechSessionRef.current = null;
-          setSpeechArmed(false);
-          // Only an end that trying again can fix lets a palm or the power
-          // button bring voice back; a used-up allowance, an admin's switch
-          // or a blocked microphone must not restart it on every palm.
-          markVoiceDropped(detail?.wakeable === true);
+          setVoiceLink("off");
+          setAudioHeld(false);
+          setInputMuted(false);
+          // Only an end that trying again can fix lets using the board bring
+          // voice back; a used-up allowance, an admin's switch or a blocked
+          // microphone must not restart it on every palm.
+          setVoiceEnd({
+            why: reason === "paused" ? "paused" : "failed",
+            wakeable: detail?.wakeable === true,
+            ...fault,
+          });
+          setSpeechRecognitionStatus(reason === "error" || reason === "closed" ? "error" : "idle");
           if (reason === "paused") {
-            setSpeechRecognitionStatus("idle");
             setCommandFeedback(
               "Airo's voice paused after a long quiet stretch. Hold an open palm to resume; typed commands still work.",
             );
-            return;
-          }
-          if (reason === "error" || reason === "closed") {
-            setSpeechRecognitionStatus("error");
-            if (reason === "closed") {
-              setCommandFeedback(
-                "Airo's voice connection closed. Hold an open palm to reconnect, or reload the board; typed commands still work.",
-              );
-            }
-          } else {
-            setSpeechRecognitionStatus("idle");
           }
         },
       },
@@ -8151,10 +7192,7 @@ export function AirboardPrototype({
           undefined,
         // Board labels bias this session's recognition toward the names on
         // screen; the transport bounds the merged list to the provider cap.
-        keyterms: buildSessionKeyterms(
-          boardRef.current,
-          selectedAnnotationIdsRef.current,
-        ),
+        keyterms: buildSessionKeyterms(boardRef.current, []),
         dynamicKeyterms:
           realtimeTranscriptionConfig?.dynamicKeyterms === true,
       },
@@ -8167,35 +7205,54 @@ export function AirboardPrototype({
       return;
     }
     speechSessionRef.current = realtimeSession;
-    setSpeechArmed(true);
+    setVoiceLink("starting");
+    setAudioHeld(false);
     setSpeechHeardText("");
+    setHeardCommandText("");
     setSpeechRecognitionStatus("waiting");
     showVoiceStartFeedback("Starting Airo's voice…");
     realtimeSession.start();
   }, [
     showVoiceStartFeedback,
     showHeardSpeech,
-    captureSpeechStartPointing,
+    showCannotHear,
+    clearCannotHear,
+    liveDrawing,
+    noteVoiceInterim,
+    isMicrophoneMuted,
+    setVoiceEnd,
     showAiroNotice,
     voiceCoalescer,
     effectiveAccessToken,
-    markVoiceDropped,
     realtimeTranscriptionConfig?.defaultModel,
     realtimeTranscriptionConfig?.dynamicKeyterms,
     refreshStandaloneMediaPermissions,
     routeFinalTranscript,
-    speechEngine,
     speechSupported,
     reportVoiceTrace,
     voiceRouter,
+    voiceTurnName,
   ]);
 
   useEffect(() => {
     startVoiceCommandRef.current = startVoiceCommand;
   }, [startVoiceCommand]);
 
+  /** For a camera that isn't tried again: closes hand tracking that nothing took over by the time it loaded. */
+  const dropTrackerLoad = useCallback(() => {
+    const load = trackerLoadRef.current;
+    load?.then(
+      (tracker) => {
+        if (trackerLoadRef.current !== load || cameraStartRef.current) return;
+        trackerLoadRef.current = null;
+        tracker.close();
+      },
+      () => undefined,
+    );
+  }, []);
+
   const stopCamera = useCallback(() => {
-    cameraStartInProgressRef.current = false;
+    cameraStartRef.current = null;
     const video = videoRef.current;
     stopMediaStream(cameraStreamRef.current ?? (video?.srcObject as MediaStream | null));
     cameraStreamRef.current = null;
@@ -8232,47 +7289,59 @@ export function AirboardPrototype({
 
   const startCamera = useCallback(async () => {
     if (cameraBlockedMessage) {
+      dropTrackerLoad();
       setCameraStatus("idle");
       return;
     }
-    // Guard synchronously (state updates lag within a tick) and cover the whole
-    // busy window including tracker_loading — the slow WASM/model download — so an
-    // impatient second click cannot acquire a second stream + tracker.
-    if (
-      cameraStartInProgressRef.current ||
-      cameraStatus === "starting" ||
-      cameraStatus === "tracker_loading" ||
-      cameraStatus === "active"
-    ) {
-      return;
-    }
-    cameraStartInProgressRef.current = true;
-    enforceCameraCanvas();
+    // Refs, not the status: state updates lag within a tick, and a second start
+    // must never open a second stream or tracker.
+    if (cameraStartRef.current || trackerRef.current) return;
+    const start = Symbol("camera start");
+    cameraStartRef.current = start;
+    const replaced = () => cameraStartRef.current !== start;
+    // This is the try that a waiting retry was for. Left waiting, it would fire
+    // later, even after the person refused the camera.
+    const recovery = cameraRecoveryRef.current;
+    if (recovery.timer !== null) clearTimeout(recovery.timer);
+    recovery.timer = null;
+    // Without a camera the person may choose another board look, so a retry
+    // brings the camera's look back only with the camera.
+    const retrying = recovery.attempt > 0;
+    if (!retrying) enforceCameraCanvas();
 
     setCameraStatus("starting");
 
-    // Release anything acquired if the component unmounted during an await.
-    const releaseIfUnmounted = (stream: MediaStream | null, tracker: MediaPipeHandTracker | null) => {
-      if (cameraMountedRef.current) {
-        return false;
-      }
-      stream?.getTracks().forEach((track) => track.stop());
-      tracker?.close();
-      return true;
+    const loadTracker = async (): Promise<HandTracker> => {
+      // The API says whether hands are tracked in their own thread. A slow API
+      // doesn't hold the camera: without an answer they stay on this one.
+      const config = await Promise.race([
+        voiceConfigLoadRef.current,
+        new Promise<null>((resolve) => window.setTimeout(resolve, HAND_TRACKING_SWITCH_WAIT_MS, null)),
+      ]);
+      trackerConfidenceRef.current = confidenceThreshold;
+      const tracker = await createHandTracker(
+        { wasmBaseUrl: "/vendor/mediapipe/wasm", ...handPerceptionOptions(confidenceThreshold) },
+        {
+          // A worker answers later, when this tracker may have been replaced.
+          onResult: (frame) => {
+            if (trackerRef.current === tracker) handTrackerCallbacksRef.current?.onResult(frame);
+          },
+          onError: (error) => {
+            if (trackerRef.current === tracker) handTrackerCallbacksRef.current?.onError(error);
+          },
+        },
+        { useWorker: config?.features.handTrackingWorker === true },
+      );
+      return tracker;
     };
-
-    // Load hand tracking (about 11 MB on a first visit) while the browser asks
-    // for the camera, so the download overlaps the prompt instead of following
-    // it. A tracker nobody adopts is closed once it arrives (see finally).
-    let trackerLoad: Promise<MediaPipeHandTracker> | null = null;
-    let trackerSettled = false;
     try {
-      trackerLoad = MediaPipeHandTracker.create({
-        wasmBaseUrl: "/vendor/mediapipe/wasm",
-        ...handPerceptionOptions(confidenceThreshold),
+      // Load hand tracking (about 11 MB on a first visit) while the browser asks
+      // for the camera, so the download overlaps the prompt instead of following
+      // it. After a camera loss, the load that is already under way goes on.
+      const trackerLoad = (trackerLoadRef.current ??= loadTracker());
+      trackerLoad.catch(() => {
+        if (trackerLoadRef.current === trackerLoad) trackerLoadRef.current = null;
       });
-      // Awaited below; this only keeps a load failed before then from going unhandled.
-      trackerLoad.catch(() => undefined);
       // Some browsers take seconds to show their prompt (opening the camera,
       // or another app holding it), so say what Airboard is waiting for.
       const promptHint = window.setTimeout(() => {
@@ -8298,7 +7367,8 @@ export function AirboardPrototype({
         window.clearTimeout(promptHint);
         setCameraPromptWaiting(false);
       }
-      if (releaseIfUnmounted(stream, null)) {
+      if (replaced()) {
+        stopMediaStream(stream);
         return;
       }
       const video = videoRef.current;
@@ -8307,6 +7377,7 @@ export function AirboardPrototype({
       }
 
       cameraStreamRef.current = stream;
+      if (retrying) enforceCameraCanvas();
       // Unplugged, taken by another app, or revoked by the OS: the track
       // ends on its own (stopping it ourselves never fires "ended").
       for (const track of stream.getVideoTracks()) {
@@ -8316,19 +7387,19 @@ export function AirboardPrototype({
       }
       video.srcObject = stream;
       await video.play();
+      if (replaced()) return;
       setCameraStatus("tracker_loading");
       const tracker = await trackerLoad;
-      trackerSettled = true;
-      if (releaseIfUnmounted(stream, tracker)) {
-        video.srcObject = null;
-        return;
-      }
+      if (replaced()) return;
+      trackerLoadRef.current = null;
       trackerRef.current = tracker;
       gestureTraceJournalRef.current?.clear();
       gestureInteractionIdRef.current = crypto.randomUUID();
       setCameraStatus("active");
       void refreshStandaloneMediaPermissions();
     } catch (error) {
+      // Whatever replaced this start has cleaned up, and may have a new camera by now.
+      if (replaced()) return;
       const isPermissionError = error instanceof DOMException && error.name === "NotAllowedError";
       const hadVideoStream = Boolean(videoRef.current?.srcObject);
       // Release the camera on any failure (commonly a MediaPipe WASM/model load
@@ -8344,21 +7415,18 @@ export function AirboardPrototype({
       trackerRef.current = null;
       setCameraStatus(isPermissionError ? "blocked" : hadVideoStream ? "tracker_error" : "error");
       void refreshStandaloneMediaPermissions();
-      if (cameraRecoveryRef.current.attempt > 0 && shouldRetryCameraStart(error)) {
-        // A restart attempt failed (the camera is still busy or unplugged):
+      if (shouldRetryCameraStart(error, !retrying)) {
+        // The camera is busy or unplugged, or hand tracking didn't load:
         // keep backing off instead of leaving hands off until a reload.
-        const retry = recoverCameraRef.current;
-        window.setTimeout(() => retry?.("start_failed"), 0);
-      } else if (cameraRecoveryRef.current.attempt > 0) {
+        recoverCameraRef.current?.("start_failed");
+      } else {
         cameraRecoveryRef.current.attempt = 0;
+        dropTrackerLoad();
       }
     } finally {
-      cameraStartInProgressRef.current = false;
-      if (!trackerSettled) {
-        void trackerLoad?.then((tracker) => tracker.close(), () => undefined);
-      }
+      if (!replaced()) cameraStartRef.current = null;
     }
-  }, [appendCopilotActivity, cameraBlockedMessage, cameraStatus, confidenceThreshold, enforceCameraCanvas, refreshStandaloneMediaPermissions]);
+  }, [appendCopilotActivity, cameraBlockedMessage, confidenceThreshold, dropTrackerLoad, enforceCameraCanvas, refreshStandaloneMediaPermissions]);
 
   startCameraRef.current = startCamera;
 
@@ -8366,32 +7434,32 @@ export function AirboardPrototype({
     const recovery = cameraRecoveryRef.current;
     if (recovery.timer !== null) clearTimeout(recovery.timer);
     if (recovery.stableTimer !== null) clearTimeout(recovery.stableTimer);
-    cameraRecoveryRef.current = { attempt: 0, timer: null, stableTimer: null, pending: false };
+    cameraRecoveryRef.current = { attempt: 0, timer: null, stableTimer: null };
   }, []);
 
   /**
-   * Camera and hand-tracker auto-recovery (gap 12). A tracker error or an ended
-   * camera track restarts both on their own with
+   * Camera and hand-tracker auto-recovery (gap 12). A failed start, a tracker
+   * error or an ended camera track starts both again on their own with
    * backoff, no click needed. The palm voice gate comes back with the tracker
    * because every frame again flows through the same coordinator.
    */
   const recoverCamera = useCallback(
     (reason: CameraRecoveryReason) => {
+      // No retry can be waiting here: every camera start takes over the waiting one.
       const recovery = cameraRecoveryRef.current;
-      if (recovery.timer !== null) return;
       if (recovery.stableTimer !== null) {
         clearTimeout(recovery.stableTimer);
         recovery.stableTimer = null;
       }
       if (reason !== "start_failed") stopCamera();
       if (recovery.attempt >= CAMERA_RECOVERY_MAX_ATTEMPTS) {
-        cameraRecoveryRef.current = { attempt: 0, timer: null, stableTimer: null, pending: false };
+        cameraRecoveryRef.current = { attempt: 0, timer: null, stableTimer: null };
+        dropTrackerLoad();
         setCameraStatus("tracker_error");
         return;
       }
       const delayMs = cameraRecoveryDelayMs(recovery.attempt);
       recovery.attempt += 1;
-      recovery.pending = true;
       setCameraStatus("tracker_error");
       reportGestureTrace({
         interactionId: gestureInteractionIdRef.current ?? "camera-recovery",
@@ -8401,11 +7469,10 @@ export function AirboardPrototype({
       });
       recovery.timer = setTimeout(() => {
         recovery.timer = null;
-        recovery.pending = false;
         void startCameraRef.current?.();
       }, delayMs);
     },
-    [reportGestureTrace, stopCamera],
+    [dropTrackerLoad, reportGestureTrace, stopCamera],
   );
   recoverCameraRef.current = recoverCamera;
 
@@ -8425,41 +7492,19 @@ export function AirboardPrototype({
     };
   }, [cameraStatus]);
 
-  useEffect(() => {
-    // A camera plugged back in shortens the wait: retry now.
-    const devices = typeof navigator === "undefined" ? undefined : navigator.mediaDevices;
-    if (!devices?.addEventListener) return;
-    const retryNow = () => {
-      const recovery = cameraRecoveryRef.current;
-      if (!recovery.pending || recovery.timer === null) return;
-      clearTimeout(recovery.timer);
-      recovery.timer = null;
-      recovery.pending = false;
-      void startCameraRef.current?.();
-    };
-    devices.addEventListener("devicechange", retryNow);
-    return () => devices.removeEventListener("devicechange", retryNow);
-  }, []);
-
   useEffect(() => () => cancelCameraRecovery(), [cancelCameraRecovery]);
 
   useEffect(() => {
-    if (
-      cameraStatus !== "idle" ||
-      !pendingCameraConfidenceRestartRef.current
-    ) {
-      return;
-    }
-    pendingCameraConfidenceRestartRef.current = false;
-    void startCamera();
-  }, [cameraStatus, startCamera]);
-
-  const airoInputsActive = speechArmed || cameraStatus === "active";
-  // Without a switch, a blocked camera or microphone is the one thing the
-  // panel must explain.
-  const airoBlockedByBrowser =
-    !airoInputsActive &&
-    (cameraPermission === "denied" || microphonePermission === "denied" || cameraStatus === "blocked");
+    // Dragging the confidence slider passes many values, and some of them while
+    // the camera restarts for an earlier one. Restart when it rests, for as long
+    // as the running tracker has another value than the slider.
+    if (cameraStatus !== "active" || confidenceThreshold === trackerConfidenceRef.current) return;
+    const settled = setTimeout(() => {
+      stopCamera();
+      void startCameraRef.current?.();
+    }, HAND_CONFIDENCE_SETTLE_MS);
+    return () => clearTimeout(settled);
+  }, [cameraStatus, confidenceThreshold, stopCamera]);
 
   // Airo's voice and hands start as soon as a board opens: the first time,
   // the browser asks once for the camera and microphone together. There is no
@@ -8468,9 +7513,21 @@ export function AirboardPrototype({
   // stays off; a board opened in a background tab waits until it is shown.
   const cameraStatusRef = useRef(cameraStatus);
   cameraStatusRef.current = cameraStatus;
+  /** Tries a camera that failed again at once, whether or not a retry is waiting. */
+  const retryFailedCamera = useCallback(() => {
+    const camera = cameraStatusRef.current;
+    if (airoCameraWantedRef.current && (camera === "error" || camera === "tracker_error")) {
+      void startCameraRef.current?.();
+    }
+  }, []);
+  useEffect(() => {
+    // A camera was plugged in, perhaps the first one.
+    const devices = typeof navigator === "undefined" ? undefined : navigator.mediaDevices;
+    if (!devices?.addEventListener) return;
+    devices.addEventListener("devicechange", retryFailedCamera);
+    return () => devices.removeEventListener("devicechange", retryFailedCamera);
+  }, [retryFailedCamera]);
   const [boardTabVisible, setBoardTabVisible] = useState(true);
-  // The browser didn't allow an input it was asked for (dismissed or refused).
-  const [airoAskDeclined, setAiroAskDeclined] = useState(false);
   // Voice needs an Airboard sign-in; an anonymous live-link guest has none.
   const voiceSignInMissing = liveGuest && !effectiveAccessToken;
   useEffect(() => {
@@ -8487,12 +7544,13 @@ export function AirboardPrototype({
         queryMediaPermission("microphone"),
         queryMediaPermission("camera"),
       ]);
+      const voiceWanted =
+        !voiceSignInMissing &&
+        initialPreferences?.audioEnabled !== false &&
+        organizationPolicy?.voiceEnabled !== false;
+      voiceAwaitsServiceRef.current = voiceWanted && !speechSupported;
       const plan = airoStartPlan({
-        voice:
-          speechSupported &&
-          !voiceSignInMissing &&
-          initialPreferences?.audioEnabled !== false &&
-          organizationPolicy?.voiceEnabled !== false,
+        voice: voiceWanted && speechSupported && !isMicrophoneMuted(),
         camera: initialPreferences?.videoEnabled !== false && !cameraBlockedMessage,
         microphonePermission: microphone,
         cameraPermission: camera,
@@ -8504,26 +7562,47 @@ export function AirboardPrototype({
       if (!boardMountedRef.current) return;
       void refreshStandaloneMediaPermissions();
       airoCameraWantedRef.current = plan.camera && access.video;
-      // The Airo panel explains it; the command line keeps whatever the person
-      // did while the prompt was open.
-      // Declined means nothing asked for came through; a missing camera with a
-      // working microphone is not a refusal.
-      const askedAny = plan.ask.audio || plan.ask.video;
-      if (askedAny && !(plan.ask.audio && access.audio) && !(plan.ask.video && access.video)) {
-        setAiroAskDeclined(true);
-      }
       if (plan.camera && access.video) void startCameraRef.current?.();
+      if (voiceWanted && speechSupported && !isMicrophoneMuted() && microphone === "denied") {
+        setVoiceEnd({ why: "failed", wakeable: false, microphone: true, message: NOT_STARTED_MESSAGE });
+        if (!blockedMicrophoneTold) {
+          blockedMicrophoneTold = true;
+          showAiroNotice({ tone: "warning", detail: blockedMediaHelp("microphone", navigator.userAgent) });
+        }
+      }
+      if (plan.voice && !access.audio) {
+        // Refused in the browser's prompt, or there is no microphone to use.
+        const devices = await navigator.mediaDevices?.enumerateDevices?.().catch(() => null);
+        if (!boardMountedRef.current) return;
+        if (devices && !devices.some(({ kind }) => kind === "audioinput")) {
+          setVoiceEnd({ why: "failed", wakeable: false, microphone: true, message: NO_MICROPHONE_MESSAGE });
+          showAiroNotice({ tone: "warning", detail: NO_MICROPHONE_MESSAGE });
+        } else {
+          setMicrophoneDeclined(true);
+          // "Block" means the browser won't ask again; closing the prompt doesn't.
+          blockedMicrophoneTold = (await queryMediaPermission("microphone")) === "denied";
+          if (!boardMountedRef.current) return;
+          showAiroNotice({
+            tone: "warning",
+            detail: blockedMicrophoneTold
+              ? blockedMediaHelp("microphone", navigator.userAgent)
+              : "Your browser didn't allow the microphone, so Airo can't hear you. Click “Allow mic” at the top to be asked again, or type commands.",
+          });
+        }
+      }
       if (plan.voice && access.audio && !speechSessionRef.current) {
         // Another board tab took voice while this one was starting: wake it
         // when this tab is used again.
         if (voiceOwnerRef.current) startVoiceCommandRef.current?.();
-        else markVoiceDropped(true);
+        else setVoiceEnd({ why: "other-tab", wakeable: true });
       }
     })();
   }, [
     boardTabVisible,
     cameraBlockedMessage,
-    markVoiceDropped,
+    isMicrophoneMuted,
+    setVoiceEnd,
+    showAiroNotice,
     initialPreferences?.audioEnabled,
     initialPreferences?.videoEnabled,
     organizationPolicy?.voiceEnabled,
@@ -8533,23 +7612,134 @@ export function AirboardPrototype({
     voiceSignInMissing,
   ]);
 
-  // Without a switch, the Airo panel must say why an input is off.
-  const airoNotAllowed = airoBlockedByBrowser || (airoAskDeclined && !airoInputsActive);
+  useEffect(() => {
+    // The voice settings came through only on a later try: start now.
+    if (!speechSupported || !voiceAwaitsServiceRef.current) return;
+    voiceAwaitsServiceRef.current = false;
+    if (voiceOwnerRef.current) startVoiceCommandRef.current?.();
+    else setVoiceEnd({ why: "other-tab", wakeable: true });
+  }, [setVoiceEnd, speechSupported]);
+
+  // Allowed in the browser's own settings, after it was refused: start.
+  const microphoneRefusedRef = useRef(false);
+  useEffect(() => {
+    if (microphonePermission === "denied" || microphoneDeclined) microphoneRefusedRef.current = true;
+    if (microphonePermission !== "granted" || !microphoneRefusedRef.current) return;
+    microphoneRefusedRef.current = false;
+    setMicrophoneDeclined(false);
+    if (voiceOwnerRef.current) startVoiceCommandRef.current?.();
+    else setVoiceEnd({ why: "other-tab", wakeable: true });
+  }, [microphoneDeclined, microphonePermission, setVoiceEnd]);
+
   const voiceOffReason =
     organizationPolicy?.voiceEnabled === false
       ? "your workspace admin turned voice off."
       : initialPreferences?.audioEnabled === false
-        ? "Airboard audio input is off in Settings → Preferences."
+        ? "audio input is off in Settings → Preferences."
         : voiceSignInMissing
           ? "sign in to Airboard to use voice on a live board."
-          : microphonePermission === "denied"
-            ? "the microphone is blocked for this site in your browser."
-            : !speechSupported && speechEngine !== "loading"
-              ? "voice isn't available right now."
-              : airoAskDeclined
-                ? "the browser didn't allow the microphone. Reload the board to be asked again."
-                : null;
-  voiceOffReasonRef.current = voiceOffReason ?? "it isn't listening right now. Type the command below.";
+          : null;
+  useEffect(() => {
+    // Signed out, or voice turned off, while it was listening.
+    if (voiceOffReason && speechSessionRef.current) stopVoice("abort");
+  }, [stopVoice, voiceOffReason]);
+  const voiceSignInWasMissingRef = useRef(voiceSignInMissing);
+  useEffect(() => {
+    const signedInNow = voiceSignInWasMissingRef.current && !voiceSignInMissing;
+    voiceSignInWasMissingRef.current = voiceSignInMissing;
+    // The board had already opened without voice. Using it starts voice, by
+    // when the account's own settings are here too.
+    if (signedInNow && airoAutoStartAttemptedRef.current && !speechSessionRef.current) {
+      setVoiceEnd({ why: "failed", wakeable: true, message: NOT_STARTED_MESSAGE });
+    }
+  }, [setVoiceEnd, voiceSignInMissing]);
+
+  const microphone = microphoneStatus({
+    offReason: voiceOffReason,
+    muted: microphoneMuted,
+    service: speechEngine === "loading" ? "loading" : speechSupported ? "ready" : "unavailable",
+    link: voiceLink,
+    audioHeld,
+    inputMuted,
+    permission: microphonePermission,
+    cameraPermission,
+    declined: microphoneDeclined,
+    end: voiceEnd,
+    userAgent: typeof navigator === "undefined" ? "" : navigator.userAgent,
+  });
+  microphoneRef.current = microphone;
+
+  const setMicrophone = useCallback(
+    (muted: boolean) => {
+      setMicrophoneMuted(muted);
+      if (muted) {
+        stopVoice("abort");
+        setVoiceEnd(null);
+        const detail = "Airo is muted and hears nothing. Click the microphone button at the top to unmute.";
+        setCommandFeedback(detail);
+        showAiroNotice({ tone: "info", detail });
+      } else {
+        // If the computer still mutes the microphone, say so again.
+        inputMuteToldRef.current = false;
+        setCommandFeedback(
+          speechSessionRef.current ? "Airo is already listening." : "Starting Airo's voice…",
+        );
+        startVoiceCommandRef.current?.();
+      }
+    },
+    [setMicrophoneMuted, setVoiceEnd, showAiroNotice, stopVoice],
+  );
+  setMicrophoneMutedRef.current = setMicrophone;
+  onMutedElsewhereRef.current = (muted) => {
+    // The other tab is the one in use: it listens, and this one waits.
+    if (muted) stopVoice("abort");
+    setVoiceEnd(muted ? null : { why: "other-tab", wakeable: true });
+  };
+
+  const pressMicrophoneButton = useCallback(() => {
+    const status = microphoneRef.current;
+    if (!status) return;
+    // This click already brought voice back; it wasn't meant to mute it too.
+    if (status.action === "mute" && performance.now() - voiceWokenAtRef.current < 1_000) return;
+    switch (status.action) {
+      case "mute":
+      case "unmute":
+        setMicrophone(status.action === "mute");
+        return;
+      case "start-audio":
+        speechSessionRef.current?.resumeAudio();
+        return;
+      case "start":
+        voiceFaultToldRef.current = false;
+        startVoiceCommandRef.current?.();
+        return;
+      case "explain":
+        showAiroNotice({ tone: "warning", detail: status.detail });
+    }
+  }, [setMicrophone, showAiroNotice]);
+
+  useEffect(() => {
+    // Voice gave up. Try again when the network or a microphone comes back,
+    // and now and then in between, so a presenter far from the keyboard
+    // doesn't stay unheard.
+    if (voiceEnd?.why !== "failed" || !boardTabVisible) return;
+    const retry = () => {
+      if (voiceOwnerRef.current) startVoiceCommandRef.current?.();
+    };
+    if (voiceEnd.microphone) {
+      const devices = navigator.mediaDevices;
+      devices?.addEventListener?.("devicechange", retry);
+      return () => devices?.removeEventListener?.("devicechange", retry);
+    }
+    if (!voiceEnd.wakeable) return;
+    const timer = window.setTimeout(retry, Math.min(30_000 * 2 ** voiceRetriesRef.current, 120_000));
+    voiceRetriesRef.current += 1;
+    window.addEventListener("online", retry);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("online", retry);
+    };
+  }, [boardTabVisible, voiceEnd]);
 
   // One board tab listens at a time: the one in use. Coming back to a tab,
   // or clicking or typing on its board, wakes voice that paused, dropped or
@@ -8565,9 +7755,10 @@ export function AirboardPrototype({
       if (
         boardMountedRef.current &&
         voiceOwnerRef.current &&
-        voiceDroppedRef.current &&
+        voiceEndRef.current?.wakeable &&
         !speechSessionRef.current
       ) {
+        voiceWokenAtRef.current = performance.now();
         startVoiceCommandRef.current?.();
       }
     };
@@ -8577,6 +7768,9 @@ export function AirboardPrototype({
       }
       channel?.postMessage({ type: "claim", tabId });
     };
+    // Opened beside a board that is listening, but not the one in use: ask
+    // before listening too, or every command would run in both.
+    if (!document.hasFocus()) channel?.postMessage({ type: "hello", tabId });
     const onShown = () => {
       const visible = document.visibilityState === "visible";
       setBoardTabVisible(visible);
@@ -8584,24 +7778,27 @@ export function AirboardPrototype({
       // Uncovering a window isn't using it; focus claims too.
       if (document.hasFocus()) claimVoice();
       wakeVoice();
-      const camera = cameraStatusRef.current;
-      if (airoCameraWantedRef.current && (camera === "error" || camera === "tracker_error")) {
-        void startCameraRef.current?.();
-      }
+      retryFailedCamera();
     };
     const onInteract = () => {
       if (!voiceOwnerRef.current) claimVoice();
       wakeVoice();
+      if (microphoneRef.current?.kind === "held") {
+        voiceWokenAtRef.current = performance.now();
+        speechSessionRef.current?.resumeAudio();
+      }
     };
     if (channel) {
       channel.onmessage = (event: MessageEvent) => {
         const data = event.data as { type?: unknown; tabId?: unknown } | null;
-        if (data?.type !== "claim" || data.tabId === tabId) return;
+        if (data?.tabId === tabId) return;
+        const inUse = speechSessionRef.current || document.hasFocus();
+        if (data?.type === "hello" && voiceOwnerRef.current && inUse) claimVoice();
+        if (data?.type !== "claim") return;
         voiceOwnerRef.current = false;
         if (speechSessionRef.current) {
-          // startVoiceCommand stops a running session.
-          startVoiceCommandRef.current?.();
-          markVoiceDropped(true);
+          stopVoice("stop");
+          setVoiceEnd({ why: "other-tab", wakeable: true });
           setCommandFeedback(
             "Airo's voice moved to your other Airboard tab. Come back to this tab to bring it back; typed commands still work.",
           );
@@ -8612,15 +7809,18 @@ export function AirboardPrototype({
     window.addEventListener("focus", onShown);
     document.addEventListener("visibilitychange", onShown);
     window.addEventListener("pointerdown", onInteract, true);
+    // On a touch screen, sound may start only as the finger lifts.
+    window.addEventListener("pointerup", onInteract, true);
     window.addEventListener("keydown", onInteract, true);
     return () => {
       window.removeEventListener("focus", onShown);
       document.removeEventListener("visibilitychange", onShown);
       window.removeEventListener("pointerdown", onInteract, true);
+      window.removeEventListener("pointerup", onInteract, true);
       window.removeEventListener("keydown", onInteract, true);
       channel?.close();
     };
-  }, [markVoiceDropped]);
+  }, [retryFailedCamera, setVoiceEnd, stopVoice]);
 
   const closeShareDialog = useCallback(() => setShareOpen(false), []);
 
@@ -8660,8 +7860,21 @@ export function AirboardPrototype({
     };
   }, [activeBoardSessionId, effectiveAccessToken, guestsCanEdit, liveSessionRole, persistentBoardId]);
 
-  const exportPng = useCallback(() => {
+  /** The board as it is, without commands that are still being spoken. */
+  const boardPicture = useCallback((): HTMLCanvasElement | null => {
     const canvas = canvasRef.current;
+    if (!canvas || !liveDrawing.view(boardRef.current)) return canvas;
+    render(false);
+    const picture = document.createElement("canvas");
+    picture.width = canvas.width;
+    picture.height = canvas.height;
+    picture.getContext("2d")?.drawImage(canvas, 0, 0);
+    render();
+    return picture;
+  }, [liveDrawing, render]);
+
+  const exportPng = useCallback(() => {
+    const canvas = boardPicture();
     if (!canvas) {
       return;
     }
@@ -8674,22 +7887,22 @@ export function AirboardPrototype({
     anchor.href = exportCanvasPng(canvas);
     anchor.download = `airboard-${new Date().toISOString().replaceAll(":", "-")}.png`;
     anchor.click();
-  }, [exportsBlocked]);
+  }, [boardPicture, exportsBlocked]);
 
   const exportPdf = useCallback(() => {
-    const canvas = canvasRef.current;
+    const canvas = boardPicture();
     if (!canvas) return;
     if (exportsBlocked) {
       setCommandFeedback(EXPORTS_BLOCKED_MESSAGE);
       return;
     }
-    void downloadCanvasPdf(canvas).catch(() =>
+    void downloadCanvasPdf(canvas, canvasRef.current!).catch(() =>
       setCommandFeedback("The PDF couldn't be made in this browser. Export PNG still works."),
     );
-  }, [exportsBlocked]);
+  }, [boardPicture, exportsBlocked]);
 
   const copyBoardImage = useCallback(() => {
-    const canvas = canvasRef.current;
+    const canvas = boardPicture();
     if (!canvas) return;
     if (exportsBlocked) {
       setCommandFeedback(EXPORTS_BLOCKED_MESSAGE);
@@ -8699,7 +7912,7 @@ export function AirboardPrototype({
       () => setCommandFeedback("Copied the board as an image. Paste it into chat, a doc or slides."),
       () => setCommandFeedback("This browser blocked copying images. Use Export PNG instead."),
     );
-  }, [exportsBlocked]);
+  }, [boardPicture, exportsBlocked]);
 
   useEffect(() => {
     render();
@@ -8717,44 +7930,45 @@ export function AirboardPrototype({
     // blip while the board opens doesn't leave voice off until a reload.
     let retryTimer: number | undefined;
     let attempt = 0;
-    const loadConfig = (): void => { void fetchRealtimeTranscriptionConfig(AIRBOARD_API_URL)
-      .then((config) => {
-        if (cancelled) {
-          return;
-        }
-        setRealtimeTranscriptionConfig(config);
-        // The API's default model; there is no picker to change it.
-        selectedSpeechModelRef.current = config.defaultModel ?? config.allowedModels[0] ?? "";
+    const loadConfig = (): void => {
+      const load = fetchRealtimeTranscriptionConfig(AIRBOARD_API_URL);
+      voiceConfigLoadRef.current = load.catch(() => null);
+      void load
+        .then((config) => {
+          if (cancelled) {
+            return;
+          }
+          setRealtimeTranscriptionConfig(config);
+          voiceConfigLoadedAtRef.current = Date.now();
+          // The API's default model; there is no picker to change it.
+          selectedSpeechModelRef.current = config.defaultModel ?? config.allowedModels[0] ?? "";
 
-        if (config.available && supportsRealtimeSpeech()) {
-          setSpeechEngine("realtime");
-          setSpeechSupported(true);
-          setCommandFeedback("Airo is ready. Hold an open palm and speak, or type below.");
-          return;
-        }
+          if (config.available && supportsRealtimeSpeech()) {
+            setSpeechEngine("realtime");
+            setSpeechSupported(true);
+            setCommandFeedback("Airo is ready. Hold an open palm and speak, or type below.");
+            return;
+          }
 
-        const reason = config.available
-          ? "This browser cannot stream microphone audio."
-          : "Realtime voice is not configured on the Airboard API.";
-        setSpeechEngine("unavailable");
-        setSpeechSupported(false);
-        setCommandFeedback(
-          `${reason} Add the provider key on the API to enable Airo; typed commands remain available.`,
-        );
-      })
-      .catch(() => {
-        if (cancelled) {
-          return;
-        }
-        const reason = "The realtime transcription service is unreachable.";
-        setSpeechEngine("unavailable");
-        setSpeechSupported(false);
-        setCommandFeedback(
-          `${reason} Start the Airboard API, or keep using typed commands.`,
-        );
-        attempt += 1;
-        retryTimer = window.setTimeout(loadConfig, configRetryDelayMs(attempt));
-      }); };
+          setSpeechEngine("unavailable");
+          setSpeechSupported(false);
+          setCommandFeedback(
+            config.available
+              ? "This browser can't send your voice to Airo. You can still type commands."
+              : "Airo's voice isn't available right now. You can still type commands.",
+          );
+        })
+        .catch(() => {
+          if (cancelled) {
+            return;
+          }
+          setSpeechEngine("unavailable");
+          setSpeechSupported(false);
+          setCommandFeedback("Airo's voice isn't available right now. Trying again; you can still type commands.");
+          attempt += 1;
+          retryTimer = window.setTimeout(loadConfig, configRetryDelayMs(attempt));
+        });
+    };
     loadConfig();
 
     return () => {
@@ -9133,6 +8347,37 @@ export function AirboardPrototype({
     ],
   );
   rawLandmarkFrameProcessorRef.current = processRawLandmarkFrame;
+  handTrackerCallbacksRef.current = {
+    onResult({ hands, timestampMs, inferenceMs }) {
+      const video = videoRef.current;
+      const rect = canvasRef.current?.getBoundingClientRect();
+      if (!video || !rect) return;
+      processRawLandmarkFrame({
+        hands,
+        timestampMs,
+        inferenceMs,
+        source: "live_hand_landmarker",
+        geometry: {
+          canvasWidth: rect.width,
+          canvasHeight: rect.height,
+          sourceWidth: video.videoWidth,
+          sourceHeight: video.videoHeight,
+          fitMode: "cover",
+          mirrorInput: true,
+          sensitivity,
+        },
+      });
+    },
+    onError(error) {
+      const interactionId = gestureInteractionIdRef.current ?? crypto.randomUUID();
+      gestureInteractionIdRef.current = interactionId;
+      reportGestureInferenceFailure(
+        { interactionId, timestampMs: performance.now(), report: reportGestureTrace },
+        error,
+      );
+      recoverCameraRef.current?.("tracker_error");
+    },
+  };
 
   /**
    * Hold-to-edit and gate housekeeping. Grabbing an element (hand or pointer)
@@ -9146,25 +8391,21 @@ export function AirboardPrototype({
         syncVoiceGateUi();
       }
 
-      const interaction = objectInteractionRef.current;
       const snapshot = voiceRouter.snapshot;
-      // The scoped gate's `strokeId` is a board target id: a legacy stroke id
-      // or, for a v2 element the hand is holding, the scene element id.
+      // The scoped gate's `strokeId` is a board target id: the scene element
+      // the hand is holding.
       const handSceneMove =
         sceneMoveRef.current?.pointerId === HAND_SCENE_POINTER_ID ? sceneMoveRef.current : null;
-      const movingStrokeId =
-        interaction?.mode === "moving"
-          ? interaction.strokeId
-          : handSceneMove?.elementId ?? handSceneMoveResumeRef.current;
+      const heldElementId = handSceneMove?.elementId ?? handSceneMoveResumeRef.current;
       const event = holdToEditTrackerRef.current!.update({
-        interaction: movingStrokeId
-          ? { strokeId: movingStrokeId, point: lastGesturePointerRef.current }
+        interaction: heldElementId
+          ? { strokeId: heldElementId, point: lastGesturePointerRef.current }
           : null,
         now: Date.now(),
         scopedActiveForStroke:
           snapshot?.mode === "scoped" &&
           snapshot.open &&
-          snapshot.strokeId === movingStrokeId,
+          snapshot.strokeId === heldElementId,
       });
       if (event?.type === "scope") {
         openVoiceGate({ mode: "scoped", strokeId: event.strokeId });
@@ -9209,68 +8450,17 @@ export function AirboardPrototype({
     let lastDetectionAt = 0;
 
     const loop = (timestampMs: number) => {
-      const canvas = canvasRef.current;
       const video = videoRef.current;
-      const tracker = trackerRef.current;
-
-      if (
-        canvas &&
-        video &&
-        tracker &&
-        cameraStatus === "active" &&
-        timestampMs - lastDetectionAt >= 32
-      ) {
+      if (video && timestampMs - lastDetectionAt >= 32) {
         lastDetectionAt = timestampMs;
-        const inferenceStartedAt = performance.now();
-        let hands: DetectedHand[];
-        try {
-          hands = tracker.detect(video, timestampMs);
-        } catch (error) {
-          const interactionId =
-            gestureInteractionIdRef.current ?? crypto.randomUUID();
-          gestureInteractionIdRef.current = interactionId;
-          reportGestureInferenceFailure(
-            {
-              interactionId,
-              timestampMs,
-              report: reportGestureTrace,
-            },
-            error,
-          );
-          recoverCameraRef.current?.("tracker_error");
-          return;
-        }
-        const inferenceMs = performance.now() - inferenceStartedAt;
-        const rect = canvas.getBoundingClientRect();
-        processRawLandmarkFrame({
-          hands,
-          timestampMs,
-          inferenceMs,
-          source: "live_hand_landmarker",
-          geometry: {
-            canvasWidth: rect.width,
-            canvasHeight: rect.height,
-            sourceWidth: video.videoWidth,
-            sourceHeight: video.videoHeight,
-            fitMode: "cover",
-            mirrorInput: true,
-            sensitivity,
-          },
-        });
+        trackerRef.current?.submit(video, timestampMs);
       }
-
       animationFrame = requestAnimationFrame(loop);
     };
 
     animationFrame = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(animationFrame);
-  }, [
-    cameraStatus,
-    processRawLandmarkFrame,
-    sensitivity,
-    reportGestureTrace,
-    stopCamera,
-  ]);
+  }, [cameraStatus]);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -9327,13 +8517,7 @@ export function AirboardPrototype({
         if (selectedElementIdsRef.current.length > 0) {
           event.preventDefault();
           selectedElementIdsRef.current.forEach(deleteSceneElement);
-          return;
         }
-        if (selectedAnnotationIds.length === 0) {
-          return;
-        }
-        event.preventDefault();
-        prepareIntentCommand("delete selected");
         return;
       }
 
@@ -9344,31 +8528,17 @@ export function AirboardPrototype({
       // browser's native focus movement, so focus can always leave the canvas
       // (WCAG 2.1.2). Enter/exit follows the standard composite-widget pattern.
       if (shortcutsActiveRef.current && event.key === "Tab") {
-        const objects = [
-          ...getSelectableAnnotationIds(boardRef.current).map((id) => ({ source: "stroke" as const, id })),
-          ...sceneElementsForRender(boardRef.current)
-            .filter((element) => !element.legacyStrokeId)
-            .sort((a, b) => a.zIndex - b.zIndex)
-            .map((element) => ({ source: "element" as const, id: element.id })),
-        ];
+        const objects = sceneElementsForRender(boardRef.current)
+          .sort((a, b) => a.zIndex - b.zIndex)
+          .map((element) => element.id);
         if (objects.length > 0) {
           const currentId = selectedElementIdsRef.current.length === 1
             ? selectedElementIdsRef.current[0]
-            : selectedAnnotationIdsRef.current.length === 1
-              ? selectedAnnotationIdsRef.current[0]
-              : null;
-          const currentIndex = currentId ? objects.findIndex(({ id }) => id === currentId) : -1;
+            : null;
+          const currentIndex = currentId ? objects.indexOf(currentId) : -1;
           const selectAt = (index: number) => {
-            const next = objects[index]!;
-            if (next.source === "element") {
-              selectSceneElements([next.id], next.id);
-            } else {
-              setSelectedElementId(null);
-              setSelectedElementIds([]);
-              setSelectedAnnotationId(next.id);
-              setSelectedAnnotationIds([next.id]);
-              setEditingAnnotationId(null);
-            }
+            const nextId = objects[index]!;
+            selectSceneElements([nextId], nextId);
           };
           if (!event.shiftKey) {
             if (currentIndex === -1) {
@@ -9393,8 +8563,8 @@ export function AirboardPrototype({
         }
       }
 
-      // Enter / F2 open the label editor for the single selected object, mirroring
-      // double-click. The auto-focus effect then puts the cursor in the input.
+      // Enter / F2 open the scene text editor on the single selected element,
+      // mirroring double-click.
       if (shortcutsActiveRef.current && (event.key === "Enter" || event.key === "F2")) {
         const selectedSceneId = selectedElementIdsRef.current.length === 1
           ? selectedElementIdsRef.current[0]
@@ -9403,16 +8573,6 @@ export function AirboardPrototype({
           event.preventDefault();
           setEditingElementId(selectedSceneId);
           return;
-        }
-        const current = selectedAnnotationIdsRef.current;
-        if (current.length === 1) {
-          const stroke = boardRef.current.strokes[current[0]!];
-          if (stroke?.annotation && annotationNeedsLabel(stroke.annotation)) {
-            event.preventDefault();
-            setLabelDraft(stroke.annotation.label ?? "");
-            setEditingAnnotationId(current[0]!);
-            return;
-          }
         }
       }
 
@@ -9423,9 +8583,6 @@ export function AirboardPrototype({
         }
         endActivePointerInteraction();
         handPanRef.current = null;
-        gesturePathRef.current = [];
-        setSelectedAnnotationId(null);
-        setSelectedAnnotationIds([]);
         setSelectedElementId(null);
         setSelectedElementIds([]);
         setHoverElementId(null);
@@ -9437,8 +8594,6 @@ export function AirboardPrototype({
           boardRef.current = { ...boardRef.current, activeStrokes };
           render();
         }
-        setLabelDraft("");
-        setEditingAnnotationId(null);
         cancelObjectInteraction();
       }
     };
@@ -9482,7 +8637,6 @@ export function AirboardPrototype({
     redoLastSceneAction,
     render,
     selectSceneElements,
-    selectedAnnotationIds,
     setDiagramVisibility,
     undoLastAction,
   ]);
@@ -9490,8 +8644,10 @@ export function AirboardPrototype({
   useEffect(() => {
     cameraMountedRef.current = true;
     return () => {
-      // Signal any in-flight startCamera to release what it acquires after its await.
+      // An in-flight camera start or screen share releases what it still acquires.
       cameraMountedRef.current = false;
+      cameraStartRef.current = null;
+      dropTrackerLoad();
       const activeSpeechSession = speechSessionRef.current;
       speechSessionRef.current = null;
       activeSpeechSession?.abort();
@@ -9504,7 +8660,7 @@ export function AirboardPrototype({
       stopMediaStream(screenUnderlayStreamRef.current);
       screenUnderlayStreamRef.current = null;
     };
-  }, []);
+  }, [dropTrackerLoad]);
 
   const handlePointerDown = useCallback(
     (event: ReactPointerEvent<HTMLCanvasElement>) => {
@@ -9578,25 +8734,31 @@ export function AirboardPrototype({
       }
       if (isScenePlacementTool(creationTool)) {
         createSceneElementAtPoint(creationTool, point);
-        setGhostAnnotation(null);
-        setGhostAnnotations([]);
+        setGhostElement(null);
+        return;
+      }
+      if (
+        voiceCoalescer.pending &&
+        liveDrawing.draftedElement((board) => findSceneElementAtPoint(board, point))
+      ) {
+        // Touching a draft makes it real at once, as it is drawn; the next
+        // press picks it up.
+        const joined = liveDrawing.takeJoinedWords();
+        if (joined && voiceCoalescer.offerContinuation(joined)) {
+          extendHeldVoiceCommand(heldVoiceMetaRef.current ?? {});
+        }
+        voiceCoalescer.flush();
         return;
       }
       const sceneHit = findSceneElementAtPoint(boardRef.current, point);
-      const v2SceneHit = sceneHit?.legacyStrokeId ? null : sceneHit;
       if (event.shiftKey) {
-        if (v2SceneHit) {
-          const next = selectedElementIdsRef.current.includes(v2SceneHit.id)
-            ? selectedElementIdsRef.current.filter((id) => id !== v2SceneHit.id)
-            : [...selectedElementIdsRef.current, v2SceneHit.id];
-          selectSceneElements(next, v2SceneHit.id);
-          setHoverElementId(v2SceneHit.id);
+        if (sceneHit) {
+          const next = selectedElementIdsRef.current.includes(sceneHit.id)
+            ? selectedElementIdsRef.current.filter((id) => id !== sceneHit.id)
+            : [...selectedElementIdsRef.current, sceneHit.id];
+          selectSceneElements(next, sceneHit.id);
+          setHoverElementId(sceneHit.id);
           return;
-        }
-        const hitStroke = findAnnotationObjectAtPoint(boardRef.current, point);
-        if (hitStroke) {
-          toggleAnnotationObject(hitStroke.id);
-          setHoverStrokeId(hitStroke.id);
         }
         moveCursorPoint({ point, mode: "marker_hover", inputSource });
         return;
@@ -9607,17 +8769,16 @@ export function AirboardPrototype({
         const eraserPoint = makePoint(point.x, point.y);
         eraserPoint.inputSource = inputSource;
         pointerErasingRef.current = true;
-        activeEraseAffectedStrokeIdsRef.current = new Set(eraseAt(eraserPoint, ERASER_RADIUS));
-        selectAnnotationObject(null);
+        publishEraserCursor(eraserPoint);
         moveCursorPoint({ point, mode: "erasing", inputSource });
         return;
       }
-      if (v2SceneHit && beginSceneMove(event.pointerId, v2SceneHit, point, inputSource)) {
-        setHoverElementId(v2SceneHit.id);
+      if (sceneHit && beginSceneMove(event.pointerId, sceneHit, point, inputSource)) {
+        setHoverElementId(sceneHit.id);
         moveCursorPoint({ point, mode: "writing", inputSource });
         return;
       }
-      if (!v2SceneHit) selectSceneElements([]);
+      if (!sceneHit) selectSceneElements([]);
       beginObjectInteraction(point, { inputSource });
       moveCursorPoint({ point, mode: "writing", inputSource });
     },
@@ -9626,16 +8787,17 @@ export function AirboardPrototype({
       beginSceneDrawing,
       beginSceneMove,
       createSceneElementAtPoint,
-      eraseAt,
       eraseSceneDrawingsAt,
       insertLinkAtPoint,
       makePoint,
       moveCursorPoint,
+      publishEraserCursor,
       requestMediaAtPoint,
-      selectAnnotationObject,
       selectSceneElements,
       toBoardPoint,
-      toggleAnnotationObject,
+      extendHeldVoiceCommand,
+      liveDrawing,
+      voiceCoalescer,
     ],
   );
 
@@ -9651,7 +8813,7 @@ export function AirboardPrototype({
       event.preventDefault();
       if (activePointerIdRef.current === null) {
         const hovered = findSceneElementAtPoint(boardRef.current, canvasPoint);
-        setHoverElementId(hovered?.legacyStrokeId ? null : hovered?.id ?? null);
+        setHoverElementId(hovered?.id ?? null);
       }
       const handPan = handPanRef.current;
       if (handPan && handPan.pointerId === event.pointerId) {
@@ -9771,22 +8933,11 @@ export function AirboardPrototype({
         y: event.clientY - rect.top,
       });
       const sceneElement = findSceneElementAtPoint(boardRef.current, point);
-      if (sceneElement && !sceneElement.legacyStrokeId) {
+      if (sceneElement) {
         event.preventDefault();
         selectSceneElements([sceneElement.id], sceneElement.id);
         setEditingElementId(sceneElement.id);
-        return;
       }
-      const hitStroke = findAnnotationObjectAtPoint(boardRef.current, point);
-      if (!hitStroke?.annotation || !annotationNeedsLabel(hitStroke.annotation)) {
-        return;
-      }
-
-      event.preventDefault();
-      setSelectedAnnotationId(hitStroke.id);
-      setSelectedAnnotationIds([hitStroke.id]);
-      setLabelDraft(hitStroke.annotation.label ?? "");
-      setEditingAnnotationId(hitStroke.id);
     },
     [selectSceneElements, toBoardPoint],
   );
@@ -9816,7 +8967,7 @@ export function AirboardPrototype({
   );
 
   const activateObjectTool = useCallback(
-    (tool: ObjectDockTool) => {
+    (tool: ObjectDockTool, creationTool?: CreationToolId) => {
       if (objectInteractionRef.current || cameraGrabActiveRef.current) {
         cancelObjectInteraction();
         hybridGestureControllerRef.current?.reset({ requirePinchRelease: true });
@@ -9828,11 +8979,9 @@ export function AirboardPrototype({
       cameraGrabActiveRef.current = false;
       hybridPinchClosedRef.current = false;
       pointerErasingRef.current = false;
-      setAlignmentGuides([]);
       setActiveObjectTool(tool);
       if (!isPlacementTool(tool)) {
-        setGhostAnnotation(null);
-        setGhostAnnotations([]);
+        setGhostElement(null);
         setCommandFeedback(
           tool === "eraser"
             ? "Eraser ready. Move over an object while holding the erase gesture."
@@ -9848,7 +8997,7 @@ export function AirboardPrototype({
           x: (rect?.width ?? 760) / 2,
           y: (rect?.height ?? 520) / 2,
         });
-      updatePlacementGhost(tool, center, center);
+      updatePlacementGhost(tool, center, center, creationTool ? { creationTool } : {});
       setCommandFeedback(
         `${objectToolLabel(tool)} preview ready. Close your hand anywhere, move it, then open to place.`,
       );
@@ -9859,7 +9008,7 @@ export function AirboardPrototype({
   const activateCreationTool = useCallback(
     (tool: CreationToolId) => {
       if (isScenePlacementTool(tool)) {
-        activateObjectTool(scenePlacementPreviewTool(tool));
+        activateObjectTool(scenePlacementPreviewTool(tool), tool);
         setActiveCreationTool(tool);
         activeCreationToolRef.current = tool;
         return;
@@ -9959,17 +9108,6 @@ export function AirboardPrototype({
     ],
   );
 
-  const selectedStroke = selectedAnnotationId ? boardRef.current.strokes[selectedAnnotationId] : undefined;
-  const selectedAnnotation = selectedStroke?.annotation;
-  const labelAnchor = selectedAnnotation ? getAnnotationLabelAnchor(selectedAnnotation) : null;
-  const showFloatingLabelEditor =
-    selectedAnnotationIds.length === 1 &&
-    editingAnnotationId === selectedAnnotationId &&
-    Boolean(selectedAnnotation && annotationNeedsLabel(selectedAnnotation)) &&
-    labelAnchor;
-  const labelAnchorScreen = labelAnchor
-    ? screenPointFromBoard(boardViewportRef.current, labelAnchor)
-    : null;
   const editingSceneElement = editingElementId ? boardRef.current.elements[editingElementId] : undefined;
   const inlineTextTarget = editingSceneElement?.status === "active" &&
     (editingSceneElement.kind === "section" || isInlineTextEditable(editingSceneElement))
@@ -9978,24 +9116,6 @@ export function AirboardPrototype({
   const inlineTextBounds = inlineTextTarget
     ? sceneTextEditorBounds(inlineTextTarget, boardViewportRef.current, canvasRef.current)
     : null;
-  const floatingLabelStyle = labelAnchorScreen
-    ? {
-        left: Math.max(14, labelAnchorScreen.x + 10),
-        top: Math.max(14, labelAnchorScreen.y + 10),
-      }
-    : undefined;
-
-  // Auto-focus the label editor when it opens (double-click or a new node created
-  // by voice/gesture) so the user can type/speak the label without an extra click.
-  useEffect(() => {
-    if (editingAnnotationId) {
-      const input = labelInputRef.current;
-      if (input) {
-        input.focus();
-        input.select();
-      }
-    }
-  }, [editingAnnotationId]);
 
   const beginTitleEdit = useCallback(() => {
     if (!onRenameBoard || titleStatus === "saving") return;
@@ -10077,45 +9197,16 @@ export function AirboardPrototype({
   return (
     <main className={`airboard-shell${diagramVisible ? "" : " diagram-hidden"}`}>
       {deleteDialogOpen ? (
-        <div className="board-lifecycle-backdrop">
-          <section
-            ref={deleteDialogRef}
-            tabIndex={-1}
-            className="board-lifecycle-dialog"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="delete-canvas-title"
-          >
-            <span className="eyebrow">Delete</span>
-            <h2 id="delete-canvas-title">Delete “{boardTitle}”?</h2>
-            <p>
-              This permanently deletes the canvas with its versions, images, share links and live-session history.
-              It can&apos;t be undone.
-            </p>
-            {deleteError ? <p className="board-lifecycle-error" role="alert">{deleteError}</p> : null}
-            <div className="board-lifecycle-actions">
-              <button
-                type="button"
-                disabled={deleteStatus === "deleting"}
-                onClick={() => {
-                  setDeleteDialogOpen(false);
-                  setDeleteStatus("idle");
-                  setDeleteError(null);
-                }}
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                className="danger"
-                disabled={deleteStatus === "deleting"}
-                onClick={() => void confirmDeleteBoard()}
-              >
-                {deleteStatus === "deleting" ? "Deleting…" : "Delete permanently"}
-              </button>
-            </div>
-          </section>
-        </div>
+        <DeleteBoardDialog
+          deleteDialogRef={deleteDialogRef}
+          boardTitle={boardTitle}
+          deleteError={deleteError}
+          deleteStatus={deleteStatus}
+          setDeleteDialogOpen={setDeleteDialogOpen}
+          setDeleteStatus={setDeleteStatus}
+          setDeleteError={setDeleteError}
+          confirmDeleteBoard={confirmDeleteBoard}
+        />
       ) : null}
       {shareOpen ? (
         <ShareDialog
@@ -10135,268 +9226,49 @@ export function AirboardPrototype({
           onClose={closeShareDialog}
         />
       ) : null}
-      <header className="topbar canvas-topbar">
-        <div className="canvas-topbar-identity">
-          <Link
-            className="canvas-back-link"
-            href={liveGuest ? "/" : "/app"}
-            aria-label={liveGuest ? "Leave the live board" : "Back to boards"}
-          >
-            <span aria-hidden="true">←</span>
-          </Link>
-          <span className="canvas-brand-orbit" aria-hidden="true" />
-          <div className="canvas-title-stack">
-            <h1 className="canvas-title-heading">
-            {titleEditing ? (
-              <input
-                className="canvas-title-input"
-                aria-label="Canvas name"
-                autoFocus
-                maxLength={240}
-                value={titleDraft}
-                onChange={(event) => setTitleDraft(event.target.value)}
-                onBlur={() => {
-                  if (titleCancelPendingRef.current) {
-                    titleCancelPendingRef.current = false;
-                    return;
-                  }
-                  void commitTitleEdit();
-                }}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter") {
-                    event.preventDefault();
-                    restoreTitleFocusRef.current = true;
-                    void commitTitleEdit();
-                  } else if (event.key === "Escape") {
-                    event.preventDefault();
-                    restoreTitleFocusRef.current = true;
-                    cancelTitleEdit();
-                  }
-                }}
-              />
-            ) : (
-              <button
-                ref={titleButtonRef}
-                type="button"
-                className="canvas-title-button"
-                aria-label={`Rename canvas ${boardTitle}`}
-                title="Rename canvas"
-                disabled={!onRenameBoard}
-                onClick={beginTitleEdit}
-              >
-                {boardTitle}
-              </button>
-            )}
-            </h1>
-            <span
-              className={`canvas-save-state ${
-                liveGuest
-                  ? boardSyncStatus === "connected"
-                    ? "saved"
-                    : boardSyncStatus === "connecting" ||
-                        boardSyncStatus === "paused" ||
-                        liveLinkDropped(boardSyncStatus)
-                      ? "saving"
-                      : "error"
-                  : titleStatus === "saving"
-                  ? "saving"
-                  : titleStatus === "error"
-                    ? "error"
-                    : persistentSaveStatus
-              }`}
-              role="status"
-              aria-live="polite"
-            >
-              {liveGuest
-                ? boardSyncStatus === "connected"
-                  ? "Live · changes save to the host's board"
-                  : boardSyncStatus === "connecting"
-                    ? "Connecting…"
-                    : boardSyncStatus === "ended"
-                      ? "This live session has ended"
-                      : boardSyncStatus === "paused"
-                        ? "Waiting for the host to come back…"
-                        : liveLinkDropped(boardSyncStatus)
-                          ? "Reconnecting…"
-                          : "Not connected"
-                : `${
-                    titleError ??
-                    (titleStatus === "saving"
-                      ? "Renaming…"
-                      : titleStatus === "saved"
-                        ? "Renamed"
-                        : persistentSaveStatus === "saving"
-                          ? "Saving…"
-                          : persistentSaveStatus === "error"
-                            ? "Save interrupted"
-                            : "Saved")
-                  }${
-                    // The host's board saves either way; say when guests stop seeing it.
-                    !activeBoardSessionId
-                      ? ""
-                      : boardSyncStatus === "ended" || boardSyncStatus === "rejected"
-                        ? " · Live session ended"
-                        : liveLinkDropped(boardSyncStatus) || boardSyncStatus === "paused"
-                          ? " · Live link reconnecting…"
-                          : ""
-                  }`}
-            </span>
-          </div>
-        </div>
-        {/* The top bar keeps two menus: Share (sharing and exports) and
-            ••• for the board's other actions and settings. */}
-        <div className="toolbar canvas-toolbar">
-          <div className="canvas-more canvas-share">
-            <button
-              ref={shareButtonRef}
-              type="button"
-              className="toolbar-share-button"
-              data-testid="share-board"
-              aria-haspopup="menu"
-              aria-expanded={shareMenuOpen}
-              onClick={() => {
-                setShareMenuOpen((value) => !value);
-                setMoreMenuOpen(false);
-              }}
-            >
-              Share
-              <svg aria-hidden="true" viewBox="0 0 12 12" width="10" height="10" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                <path d="m2.5 4.5 3.5 3.5 3.5-3.5" />
-              </svg>
-            </button>
-            {shareMenuOpen ? (
-              <div ref={shareMenuRef} className="canvas-more-menu" role="menu" aria-label="Share and export">
-                <button
-                  type="button"
-                  role="menuitem"
-                  data-testid="share-board-people"
-                  onClick={() => {
-                    setShareMenuOpen(false);
-                    setSettingsOpen(false);
-                    setShareOpen(true);
-                  }}
-                >
-                  <span aria-hidden="true">⤴</span>
-                  Share with people
-                </button>
-                <div className="canvas-more-separator" role="separator" />
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    exportPdf();
-                    setShareMenuOpen(false);
-                  }}
-                >
-                  <span aria-hidden="true">⇩</span>
-                  Export PDF
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    exportPng();
-                    setShareMenuOpen(false);
-                  }}
-                >
-                  <span aria-hidden="true">⇩</span>
-                  Export PNG
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    copyBoardImage();
-                    setShareMenuOpen(false);
-                  }}
-                >
-                  <span aria-hidden="true">⧉</span>
-                  Copy image
-                </button>
-              </div>
-            ) : null}
-          </div>
-          <div className="canvas-more">
-            <button
-              type="button"
-              className={`toolbar-icon-button${moreMenuOpen || settingsOpen ? " active" : ""}`}
-              aria-label="More board actions"
-              aria-haspopup="menu"
-              aria-expanded={moreMenuOpen}
-              onClick={() => {
-                setMoreMenuOpen((value) => !value);
-                setShareMenuOpen(false);
-              }}
-            >
-              <span aria-hidden="true">•••</span>
-            </button>
-            {moreMenuOpen ? (
-              <div ref={moreMenuRef} className="canvas-more-menu" role="menu" aria-label="Board actions">
-                <button
-                  type="button"
-                  role="menuitem"
-                  data-testid="screen-underlay-toggle"
-                  disabled={screenUnderlayStatus === "starting" || recordingState === "recording"}
-                  onClick={() => {
-                    setMoreMenuOpen(false);
-                    if (screenUnderlayStatus === "active") {
-                      stopScreenUnderlay("Screen background stopped.");
-                    } else {
-                      void startScreenUnderlay();
-                    }
-                  }}
-                >
-                  <span aria-hidden="true">▣</span>
-                  {screenUnderlayStatus === "starting"
-                    ? "Choosing a screen…"
-                    : screenUnderlayStatus === "active"
-                      ? "Stop the screen behind the board"
-                      : "Show a screen behind the board"}
-                </button>
-                <div className="canvas-more-separator" role="separator" />
-                <button
-                  type="button"
-                  role="menuitem"
-                  aria-controls={settingsOpen ? "canvas-settings" : undefined}
-                  onClick={() => {
-                    setSettingsOpen((value) => !value);
-                    setMoreMenuOpen(false);
-                  }}
-                >
-                  <span aria-hidden="true">⚙</span>
-                  {settingsOpen ? "Close board settings" : "Board settings"}
-                </button>
-                <Link
-                  href="/help/using-the-board/commands"
-                  target="_blank"
-                  rel="noreferrer"
-                  role="menuitem"
-                  onClick={() => setMoreMenuOpen(false)}
-                >
-                  <span aria-hidden="true">?</span>
-                  Help center
-                </Link>
-                {onDeleteBoard ? (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="danger"
-                    onClick={() => {
-                      setMoreMenuOpen(false);
-                      setDeleteStatus("idle");
-                      setDeleteError(null);
-                      setDeleteDialogOpen(true);
-                    }}
-                  >
-                    <span aria-hidden="true">⌫</span>
-                    Delete canvas
-                  </button>
-                ) : null}
-              </div>
-            ) : null}
-          </div>
-        </div>
-      </header>
+      <BoardTopBar
+        liveGuest={liveGuest}
+        titleEditing={titleEditing}
+        titleDraft={titleDraft}
+        setTitleDraft={setTitleDraft}
+        titleCancelPendingRef={titleCancelPendingRef}
+        commitTitleEdit={commitTitleEdit}
+        restoreTitleFocusRef={restoreTitleFocusRef}
+        cancelTitleEdit={cancelTitleEdit}
+        titleButtonRef={titleButtonRef}
+        boardTitle={boardTitle}
+        onRenameBoard={onRenameBoard}
+        beginTitleEdit={beginTitleEdit}
+        boardSyncStatus={boardSyncStatus}
+        titleStatus={titleStatus}
+        persistentSaveStatus={persistentSaveStatus}
+        titleError={titleError}
+        activeBoardSessionId={activeBoardSessionId}
+        microphone={microphone}
+        microphoneButtonRef={microphoneButtonRef}
+        onMicrophoneButton={pressMicrophoneButton}
+        shareButtonRef={shareButtonRef}
+        shareMenuOpen={shareMenuOpen}
+        setShareMenuOpen={setShareMenuOpen}
+        setMoreMenuOpen={setMoreMenuOpen}
+        shareMenuRef={shareMenuRef}
+        setSettingsOpen={setSettingsOpen}
+        setShareOpen={setShareOpen}
+        exportPdf={exportPdf}
+        exportPng={exportPng}
+        copyBoardImage={copyBoardImage}
+        moreMenuOpen={moreMenuOpen}
+        settingsOpen={settingsOpen}
+        moreMenuRef={moreMenuRef}
+        screenUnderlayStatus={screenUnderlayStatus}
+        recordingState={recordingState}
+        stopScreenUnderlay={stopScreenUnderlay}
+        startScreenUnderlay={startScreenUnderlay}
+        onDeleteBoard={onDeleteBoard}
+        setDeleteStatus={setDeleteStatus}
+        setDeleteError={setDeleteError}
+        setDeleteDialogOpen={setDeleteDialogOpen}
+      />
 
       <div
         className={`content canvas-workspace${settingsOpen ? " settings-open" : ""}${
@@ -10407,175 +9279,28 @@ export function AirboardPrototype({
           className={`board-area${boardTheme === "lightboard" ? " lightboard" : ""}`}
           aria-label="Airboard canvas"
         >
-          {copilotOpen ? (
-            <aside
-              className="canvas-copilot"
-              data-testid="canvas-copilot"
-              aria-label="Airo copilot"
-            >
-              <header className="canvas-copilot-header">
-                <div>
-                  <span className="canvas-copilot-orbit" aria-hidden="true">✦</span>
-                  <span>
-                    <strong>Airo</strong>
-                    <small>
-                      {speechArmed
-                        ? "Listening continuously"
-                        : cameraStatus === "active"
-                          ? "Watching for your hands"
-                          : cameraStatus === "starting" || cameraStatus === "tracker_loading"
-                            ? "Starting voice and hands…"
-                            : voiceDropped
-                              ? "Voice paused"
-                              : airoBlockedByBrowser
-                              ? "Camera and microphone are blocked"
-                              : airoNotAllowed
-                                ? "Camera and microphone aren't allowed"
-                                : cameraStatus === "error" || cameraStatus === "tracker_error"
-                                  ? "The camera couldn't start"
-                                  : "Type a command below"}
-                    </small>
-                  </span>
-                </div>
-                <div className="canvas-copilot-header-actions">
-                  <button
-                    type="button"
-                    aria-label="Hide Airo panel"
-                    title="Hide"
-                    onClick={() => setCopilotVisibility(false)}
-                  >
-                    ›
-                  </button>
-                </div>
-              </header>
-
-              <>
-                  <section className="canvas-copilot-heard" data-testid="copilot-transcript">
-                    <span>What I heard</span>
-                    <p>
-                      {speechHeardText
-                        ? `“${truncateSpeechTranscript(speechHeardText, 180)}”`
-                        : speechArmed
-                          ? "Listening for your next command…"
-                          : voiceDropped
-                            ? "Airo's voice paused. Hold an open palm, or click the board, to wake it."
-                            : airoBlockedByBrowser
-                              ? "Allow the camera and microphone for this site in your browser's settings, then reload the board."
-                              : airoNotAllowed
-                                ? "Reload the board to be asked again, or allow the camera and microphone in your browser's site settings."
-                                : voiceOffReason
-                                  ? `Airo's voice is off: ${voiceOffReason}`
-                                  : cameraStatus === "error" || cameraStatus === "tracker_error"
-                                    ? "Close other apps using the camera, then come back to this tab to try again."
-                                    : cameraStatus === "active"
-                                      ? "Hold an open palm for 0.4 seconds and speak."
-                                      : "Type a command below."}
-                    </p>
-                    <small className={`copilot-status ${speechRecognitionStatus}`}>
-                      {speechRecognitionLabel(speechRecognitionStatus)}
-                    </small>
-                  </section>
-
-                  <section className="canvas-copilot-progress" aria-live="polite">
-                    <div className="canvas-copilot-section-title">
-                      <span>Activity</span>
-                      <small>What Airo is doing</small>
-                    </div>
-                    <ol data-testid="copilot-activity">
-                      {copilotActivity.map((entry) => (
-                        <li key={entry.id} className={entry.tone}>
-                          <span className="copilot-activity-source">{entry.source}</span>
-                          <div>
-                            <strong>{entry.title}</strong>
-                            <p>{entry.detail}</p>
-                          </div>
-                        </li>
-                      ))}
-                    </ol>
-                  </section>
-
-                  <section className="canvas-copilot-current">
-                    <span>Current status</span>
-                    <p
-                      id="canvas-command-feedback"
-                      className="intent-feedback"
-                    >
-                      {commandFeedback}
-                    </p>
-                  </section>
-              </>
-
-              <form
-                className="canvas-copilot-composer"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  if (speechRecognitionStatus !== "interpreting") {
-                    runIntentCommand(intentCommandText);
-                  }
-                }}
-              >
-                <label className="sr-only" htmlFor="canvas-command-input">
-                  Type a board command
-                </label>
-                <textarea
-                  id="canvas-command-input"
-                  ref={intentCommandInputRef}
-                  data-testid="intent-command-input"
-                  value={intentCommandText}
-                  rows={2}
-                  onChange={(event) => {
-                    semanticIntentRequestIdRef.current += 1;
-                    if (speechRecognitionStatus === "interpreting") {
-                      setSpeechRecognitionStatus(speechSessionRef.current ? "waiting" : "idle");
-                    }
-                    setIntentCommandText(event.target.value);
-                  }}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter" && !event.shiftKey) {
-                      event.preventDefault();
-                      if (
-                        intentCommandText.trim() &&
-                        speechRecognitionStatus !== "interpreting"
-                      ) {
-                        runIntentCommand(intentCommandText);
-                      }
-                    }
-                  }}
-                  placeholder="Type only when you want to…"
-                  aria-describedby="canvas-command-feedback"
-                />
-                <button
-                  className="primary"
-                  data-testid="intent-primary-action"
-                  type="submit"
-                  aria-label="Send typed command"
-                  disabled={!intentCommandText.trim() || speechRecognitionStatus === "interpreting"}
-                >
-                  {speechRecognitionStatus === "interpreting" ? "…" : "↑"}
-                </button>
-              </form>
-              <footer className="canvas-copilot-hint">
-                <span><strong>Undo:</strong> the arrow at the bottom left, Cmd/Ctrl+Z, or say “Airo, undo”</span>
-                <span>Shift+Enter for a new line</span>
-              </footer>
-            </aside>
-          ) : (
-            <button
-              type="button"
-              className="canvas-copilot-toggle"
-              data-testid="canvas-copilot-toggle"
-              aria-label="Show Airo panel"
-              title="Show Airo"
-              onClick={() => setCopilotVisibility(true)}
-            >
-              <span aria-hidden="true">✦</span>
-              <span>Airo</span>
-              {speechRecognitionStatus === "hearing" ||
-              speechRecognitionStatus === "interpreting" ? (
-                <i aria-hidden="true" />
-              ) : null}
-            </button>
-          )}
+          <AiroPanel
+            copilotOpen={copilotOpen}
+            microphone={microphone}
+            cameraStatus={cameraStatus}
+            cameraBlockedHelp={
+              cameraPermission === "denied" && initialPreferences?.videoEnabled !== false && !cameraBlockedMessage
+                ? blockedMediaHelp("camera", navigator.userAgent)
+                : null
+            }
+            setCopilotVisibility={setCopilotVisibility}
+            speechHeardText={speechHeardText}
+            speechRecognitionStatus={speechRecognitionStatus}
+            copilotActivity={copilotActivity}
+            commandFeedback={commandFeedback}
+            runIntentCommand={runIntentCommand}
+            intentCommandText={intentCommandText}
+            intentCommandInputRef={intentCommandInputRef}
+            semanticIntentRequestIdRef={semanticIntentRequestIdRef}
+            setSpeechRecognitionStatus={setSpeechRecognitionStatus}
+            speechSessionRef={speechSessionRef}
+            setIntentCommandText={setIntentCommandText}
+          />
           {boardTheme === "lightboard" && cameraUnderlayEnabled ? (
             <video
               ref={cameraUnderlayVideoRef}
@@ -10636,51 +9361,13 @@ export function AirboardPrototype({
           />
           {/* Undo, redo and hide sit at the bottom left, level with the
              element catalog, so they're one click away without a menu. */}
-          <div className="canvas-history-controls" role="toolbar" aria-label="Undo, redo and hide">
-            <button
-              type="button"
-              aria-label="Undo"
-              title="Undo (Cmd/Ctrl+Z)"
-              onClick={() => undoLastAction("button")}
-            >
-              <svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M9 14 4 9l5-5" />
-                <path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" />
-              </svg>
-            </button>
-            <button
-              type="button"
-              aria-label="Redo"
-              title="Redo (Shift+Cmd/Ctrl+Z)"
-              onClick={redoLastSceneAction}
-            >
-              <svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-                <path d="m15 14 5-5-5-5" />
-                <path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13" />
-              </svg>
-            </button>
-            <button
-              type="button"
-              data-testid="diagram-visibility-menu-action"
-              aria-label={diagramVisible ? "Hide diagram" : "Show diagram"}
-              aria-pressed={!diagramVisible}
-              title={diagramVisible ? "Hide diagram (Shift+H)" : "Show diagram (Shift+H)"}
-              onClick={() => setDiagramVisibility(!diagramVisibleRef.current, "menu")}
-            >
-              {diagramVisible ? (
-                <svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z" />
-                  <circle cx="12" cy="12" r="3" />
-                </svg>
-              ) : (
-                <svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M3 3l18 18" />
-                  <path d="M10.6 5.6A9.7 9.7 0 0 1 12 5.5C18 5.5 21.5 12 21.5 12a17 17 0 0 1-3.1 3.9M6.1 7.1C3.8 8.8 2.5 12 2.5 12S6 18.5 12 18.5a9 9 0 0 0 4.4-1.1" />
-                  <path d="M9.9 9.9a3 3 0 0 0 4.2 4.2" />
-                </svg>
-              )}
-            </button>
-          </div>
+          <CanvasHistoryControls
+            undoLastAction={undoLastAction}
+            redoLastSceneAction={redoLastSceneAction}
+            diagramVisible={diagramVisible}
+            setDiagramVisibility={setDiagramVisibility}
+            diagramVisibleRef={diagramVisibleRef}
+          />
           <>
             <CreationToolbar
               dockRef={dockRef}
@@ -10781,94 +9468,23 @@ export function AirboardPrototype({
               }}
             />
           </>
-          {airoNotice ? (
-            <div
-              className={`airo-notice ${airoNotice.tone}`}
-              role="status"
-              aria-live="polite"
-              data-testid="airo-notice"
-            >
-              <span aria-hidden="true">{airoNotice.tone === "question" ? "?" : "!"}</span>
-              <span className="airo-notice-detail">{airoNotice.detail}</span>
-            </div>
-          ) : null}
-          {undoToast ? (
-            <div className="undo-toast" role="status" aria-live="polite" data-testid="undo-toast">
-              <span className="undo-toast-detail">{undoToast.detail}</span>
-              <button type="button" onClick={() => undoLastAction("button")}>
-                Undo
-              </button>
-            </div>
-          ) : null}
-          {voiceGate ? (
-            <div
-              className={`voice-gate-pill ${speechArmed ? "armed" : "unarmed"}`}
-              role="status"
-              data-testid="voice-gate-pill"
-            >
-              <span className="voice-gate-dot" aria-hidden="true" />
-              {voiceGate.mode === "ptt"
-                ? speechArmed
-                  ? "Listening — speak a board command"
-                  : "Open palm detected — Airo's voice is off"
-                : speechArmed
-                  ? `Editing “${voiceGate.label}” — “rename to …”, “delete”, “connect to …”`
-                  : `Holding “${voiceGate.label}” — Airo's voice is off`}
-            </div>
-          ) : null}
-          {cameraStatus === "active" &&
-          objectGestureState !== "hover" &&
-          objectGestureState !== "no target" ? (
-            <div
-              className={`object-gesture-pill ${voiceGate ? "with-voice" : ""}`}
-              role="status"
-              aria-live="polite"
-            >
-              {objectGestureState === "placing"
-                ? "Placement locked — move, then reopen"
-                : objectGestureState === "erase"
-                  ? "Erase locked — sweep, then reopen"
-                  : "Move locked — move, then reopen"}
-            </div>
-          ) : null}
-          {handCue ? (
-            <div
-              key={handCue.id}
-              className={`hand-cue ${handCue.tone}`}
-              role="status"
-              aria-live="polite"
-              data-testid="hand-cue"
-              style={{ left: handCue.x, top: handCue.y }}
-            >
-              {handCue.text}
-            </div>
-          ) : null}
-          {onboardingVisible ? (
-            // A corner card, not a dialog: the board stays usable behind it,
-            // and it closes by itself after the first change.
-            <aside className="onboarding-overlay" aria-label="Build by talking and pointing">
-              <div className="onboarding-card">
-                <h2>Build by talking and pointing</h2>
-                <ol className="onboarding-commands">
-                  <li>Say <code>Airo, add a user</code>, or hold an open palm still and speak.</li>
-                  <li>
-                    Describe a flow: <code>Airo, users sign in through the auth service, which checks the user database</code>.
-                  </li>
-                  <li>Close your hand over a shape to move it; open it to drop.</li>
-                  <li>Changes apply at once. Say <code>Airo, undo</code> to take one back.</li>
-                </ol>
-                <p className="onboarding-aside">
-                  This card closes after your first change.{" "}
-                  <a href="/help/using-the-board/gestures" target="_blank" rel="noreferrer">
-                    All camera gestures
-                  </a>
-                </p>
-                <button type="button" className="secondary" onClick={finishOnboarding}>
-                  Got it
-                </button>
-              </div>
-            </aside>
-          ) : null}
+          <BoardNotices
+            airoNotice={airoNotice}
+            heardSpeech={
+              liveDrawingOn && (speechRecognitionStatus === "hearing" || speechRecognitionStatus === "interpreting")
+                ? heardCommandText
+                : ""
+            }
+            undoToast={undoToast}
+            undoLastAction={undoLastAction}
+            voiceGate={voiceGate}
+            microphone={microphone}
+            cameraStatus={cameraStatus}
+            objectGestureState={objectGestureState}
+            handCue={handCue}
+            onboardingVisible={onboardingVisible}
+            finishOnboarding={finishOnboarding}
+          />
           <canvas
             ref={canvasRef}
             role="application"
@@ -10938,450 +9554,44 @@ export function AirboardPrototype({
               onClose={() => setEditingElementId((current) => (current === inlineTextTarget.id ? null : current))}
             />
           ) : null}
-          {showFloatingLabelEditor && floatingLabelStyle ? (
-            <div className="floating-label-editor" style={floatingLabelStyle}>
-              <label htmlFor="floating-annotation-label">Say or type label</label>
-              <input
-                id="floating-annotation-label"
-                ref={labelInputRef}
-                type="text"
-                value={labelDraft}
-                onChange={(event) => setLabelDraft(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter") {
-                    event.stopPropagation();
-                    saveAnnotationLabel();
-                  }
-                  if (event.key === "Escape") {
-                    event.stopPropagation();
-                    dismissAnnotationLabelEditor();
-                  }
-                }}
-                placeholder="Label"
-              />
-              <div className="label-actions">
-                <button type="button" onClick={saveAnnotationLabel}>
-                  Save
-                </button>
-                <button type="button" onClick={dismissAnnotationLabelEditor}>
-                  Dismiss
-                </button>
-              </div>
-            </div>
-          ) : null}
         </section>
 
         {settingsOpen ? (
-        <aside id="canvas-settings" className="sidebar canvas-inspector open">
-          <div className="canvas-inspector-heading">
-            <div>
-              <span>Board</span>
-              <h2>Settings</h2>
-            </div>
-            <button
-              type="button"
-              aria-label="Close board settings"
-              onClick={() => setSettingsOpen(false)}
-            >
-              ×
-            </button>
-          </div>
-          <section className="section media-permission-section">
-            <div className="section-heading-inline">
-              <div>
-                <h2>Camera & microphone</h2>
-                <p>Airboard asks for both when a board opens, then reuses them on every Airboard.</p>
-              </div>
-            </div>
-            <div className="media-permission-row">
-              <span className="media-permission-icon" aria-hidden="true">◉</span>
-              <div>
-                <strong>Microphone</strong>
-                <small>Airo voice commands</small>
-              </div>
-              <span className={`permission-state ${microphonePermission}`}>
-                {mediaPermissionLabel(microphonePermission)}
-              </span>
-            </div>
-            <div className="media-permission-row">
-              <span className="media-permission-icon" aria-hidden="true">◎</span>
-              <div>
-                <strong>Camera</strong>
-                <small>Hands and presenter view</small>
-              </div>
-              <span className={`permission-state ${cameraPermission}`}>
-                {mediaPermissionLabel(cameraPermission)}
-              </span>
-            </div>
-            {cameraPromptWaiting ? (
-              <p className="permission-warning" role="status">{CAMERA_PROMPT_HINT}</p>
-            ) : null}
-            <p className="permission-note">
-              Choose <strong>Allow while visiting the site</strong> in the browser prompt, so
-              Airboard doesn&apos;t ask again. To keep the camera or microphone off on every
-              board, turn it off in Settings → Preferences. Screen sharing is still chosen each
-              time.
-            </p>
-            {deniedMediaHelp(cameraPermission, microphonePermission, navigator.userAgent) ? (
-              <p className="permission-warning">
-                {deniedMediaHelp(cameraPermission, microphonePermission, navigator.userAgent)}
-              </p>
-            ) : null}
-          </section>
-
-          <section className="section">
-            <h2>Appearance</h2>
-            <label className="check-row" htmlFor="lightboard-theme">
-              <input
-                id="lightboard-theme"
-                type="checkbox"
-                checked={boardTheme === "lightboard"}
-                disabled={cameraCanvasLocked}
-                onChange={(event) => {
-                  const nextTheme = event.target.checked ? "lightboard" : "classic";
-                  if (nextTheme === "classic" && cameraCanvasLocked) {
-                    return;
-                  }
-                  if (nextTheme === "classic" && screenUnderlayStatus === "active") {
-                    stopScreenUnderlay("Screen background stopped because Lightboard was turned off.");
-                  }
-                  setBoardTheme(nextTheme);
-                  try {
-                    window.localStorage.setItem("airboard.theme.v1", nextTheme);
-                  } catch {
-                    // Preference persistence is best-effort.
-                  }
-                }}
-              />
-              <span>
-                Lightboard (neon) theme
-                {cameraCanvasLocked ? " · required while camera overlay is on" : ""}
-              </span>
-            </label>
-            <label className="check-row" htmlFor="airo-sounds">
-              <input
-                id="airo-sounds"
-                type="checkbox"
-                checked={airoSounds}
-                onChange={(event) => {
-                  setAiroSoundsEnabled(event.target.checked);
-                  setAiroSounds(event.target.checked);
-                }}
-              />
-              <span>Quiet sounds when Airo applies, misses, or asks</span>
-            </label>
-            {boardTheme === "lightboard" ? (
-              <>
-                <div className="status-grid screen-underlay-status" data-testid="screen-underlay-status">
-                  <span>Screen/window</span>
-                  <strong
-                    className={
-                      screenUnderlayStatus === "active"
-                        ? "pill"
-                        : screenUnderlayStatus === "blocked" || screenUnderlayStatus === "error"
-                          ? "pill warning"
-                          : undefined
-                    }
-                  >
-                    {screenUnderlayStatusLabel(screenUnderlayStatus)}
-                  </strong>
-                </div>
-                <label className="check-row" htmlFor="camera-underlay">
-                  <input
-                    id="camera-underlay"
-                    type="checkbox"
-                    checked={cameraUnderlayEnabled}
-                    disabled={cameraStatus === "active"}
-                    onChange={(event) => {
-                      setCameraUnderlayEnabled(event.target.checked);
-                      try {
-                        window.localStorage.setItem(
-                          "airboard.underlay.v1",
-                          event.target.checked ? "on" : "off",
-                        );
-                      } catch {
-                        // Preference persistence is best-effort.
-                      }
-                    }}
-                  />
-                  <span>Camera behind the dark canvas when no screen is selected</span>
-                </label>
-                <label className="check-row" htmlFor="local-contrast-plates">
-                  <input
-                    id="local-contrast-plates"
-                    data-testid="local-contrast-plates"
-                    type="checkbox"
-                    checked={localContrastPlatesEnabled}
-                    onChange={(event) => {
-                      setLocalContrastPlatesEnabled(event.target.checked);
-                      try {
-                        window.localStorage.setItem(
-                          "airboard.contrast-plates.v1",
-                          event.target.checked ? "on" : "off",
-                        );
-                      } catch {
-                        // Preference persistence is best-effort.
-                      }
-                    }}
-                  />
-                  <span>Local contrast behind diagram clusters</span>
-                </label>
-                <div className="control-row">
-                  <label htmlFor="scrim-opacity">Dark overlay</label>
-                  <div className="range-with-value">
-                    <input
-                      id="scrim-opacity"
-                      type="range"
-                      min={screenUnderlayStatus === "active" ? 0 : MIN_CAMERA_PRESENTATION_SCRIM}
-                      max={1}
-                      step={0.05}
-                      value={scrimOpacity}
-                      onChange={(event) => {
-                        const requested = Number(event.target.value);
-                        const next =
-                          screenUnderlayStatus === "active"
-                            ? screenFriendlyScrim(requested)
-                            : cameraCanvasScrim(requested);
-                        scrimOpacityRef.current = next;
-                        setScrimOpacity(next);
-                        try {
-                          window.localStorage.setItem(
-                            screenUnderlayStatus === "active"
-                              ? "airboard.scrim.screen.v1"
-                              : "airboard.scrim.camera.v1",
-                            String(next),
-                          );
-                        } catch {
-                          // Preference persistence is best-effort.
-                        }
-                      }}
-                    />
-                    <output htmlFor="scrim-opacity" data-testid="scrim-value">
-                      {Math.round(scrimOpacity * 100)}%
-                    </output>
-                  </div>
-                </div>
-                <p className="hint" data-testid="screen-underlay-notice">
-                  {screenUnderlayNotice ??
-                    (cameraUnderlayEnabled && cameraStatus === "active"
-                      ? "Camera is behind the board. Choose Show a screen behind the board in ••• to use a screen or window instead."
-                      : "No live background is selected, so the dark overlay appears solid. Choose Show a screen behind the board in •••, or allow the camera for this site.")}
-                </p>
-              </>
-            ) : null}
-          </section>
-
-          <section className="section">
-            <h2>Studio</h2>
-            <p className="hint">
-              Record what a viewer sees — your selected screen or camera behind the glowing
-              board, with your microphone — as a local WebM file. Nothing is uploaded.
-            </p>
-            <button
-              type="button"
-              className={recordingState === "recording" ? "danger" : "primary"}
-              data-testid="studio-record"
-              onClick={() =>
-                recordingState === "recording"
-                  ? void stopStudioRecording()
-                  : void startStudioRecording()
-              }
-            >
-              {recordingState === "recording"
-                ? `Stop recording (${formatRecordingClock(recordingSeconds)})`
-                : "Start recording"}
-            </button>
-            {recordingNotice ? <p className="hint">{recordingNotice}</p> : null}
-          </section>
-
-          <section className="section">
-            <h2>Input Controls</h2>
-            <p className="hint">
-              Hold an open palm still for 0.4 seconds to speak. Use a relaxed hand to aim and a closed hand to move.
-            </p>
-            <details className="advanced-settings gesture-guide">
-              <summary>Gesture guide</summary>
-              <dl>
-                <div>
-                  <dt>Aim</dt>
-                  <dd>Move one relaxed hand without holding a command pose.</dd>
-                </div>
-                <div>
-                  <dt>Choose or select</dt>
-                  <dd>
-                    Aim near a dock control or object and start closing one hand. The first
-                    highlighted target activates; reopen before choosing another. Camera
-                    gestures select one object only and never draw a lasso.
-                  </dd>
-                </div>
-                <div>
-                  <dt>Move</dt>
-                  <dd>
-                    Keep Select active. Close over the object body, wait for “Move locked,”
-                    move it, then reopen.
-                  </dd>
-                </div>
-                <div>
-                  <dt>Place</dt>
-                  <dd>
-                    Choose a shape first. Move onto the canvas, close one hand, wait for
-                    “Holding,” position the preview, then reopen.
-                  </dd>
-                </div>
-                <div>
-                  <dt>Erase</dt>
-                  <dd>
-                    Choose Eraser first. Close over an object, wait for the erase state,
-                    sweep across targets, then reopen.
-                  </dd>
-                </div>
-                <div>
-                  <dt>Speak to Airo</dt>
-                  <dd>
-                    Hold one open palm still (no sideways motion) for about 0.4 seconds.
-                    Lower or relax it when finished.
-                  </dd>
-                </div>
-                <div>
-                  <dt>Voice-edit one object</dt>
-                  <dd>
-                    Close one hand over the object and hold it still for about
-                    0.6 seconds, then say the change.
-                  </dd>
-                </div>
-                <div>
-                  <dt>Hide or show diagram</dt>
-                  <dd>
-                    With one hand, touch thumb to middle finger while keeping the index
-                    separated. Then flick the middle finger away quickly—the touch alone
-                    does nothing. Fully relax before snapping again.
-                  </dd>
-                </div>
-                <div>
-                  <dt>Pan</dt>
-                  <dd>Hold two open hands briefly, then move them together.</dd>
-                </div>
-                <div>
-                  <dt>Zoom</dt>
-                  <dd>
-                    Hold two closed hands briefly, then spread them apart or bring them
-                    together.
-                  </dd>
-                </div>
-              </dl>
-              <p>
-                Camera gestures do not resize objects or select an area. Use pointer
-                handles or a typed or voice resize command. Shift+H toggles diagram
-                visibility, and Cmd/Ctrl+Z always undoes.
-              </p>
-            </details>
-            <details className="advanced-settings">
-              <summary>Advanced settings</summary>
-              <div className="control-row">
-                <label htmlFor="confidence">Hand confidence</label>
-                <input
-                  id="confidence"
-                  type="range"
-                  min="0.4"
-                  max="0.95"
-                  step="0.01"
-                  value={confidenceThreshold}
-                  onChange={(event) => {
-                    const nextConfidence = Number(event.target.value);
-                    setConfidenceThreshold(nextConfidence);
-                    if (cameraStatus === "active") {
-                      pendingCameraConfidenceRestartRef.current = true;
-                      stopCamera();
-                    }
-                  }}
-                />
-              </div>
-              <p className="hint">
-                This controls HandLandmarker detection, presence, and tracking thresholds.
-                An active camera restarts so the new threshold takes effect immediately.
-              </p>
-              <label className="check-row" htmlFor="auto-snap-connectors">
-                <input
-                  id="auto-snap-connectors"
-                  type="checkbox"
-                  checked={autoSnapConnectors}
-                  onChange={(event) => setAutoSnapConnectors(event.target.checked)}
-                />
-                <span>Object, grid, and connector snapping</span>
-              </label>
-            </details>
-          </section>
-
-          <section className="section">
-            <h2>Shortcuts</h2>
-            <p className="hint">
-              Use the Gesture guide above for exact poses. A held open palm activates voice. A relaxed hand aims, a closed hand moves, and thumb-middle snaps hide or restore the diagram. Use Cmd/Ctrl+Z or the toolbar to undo.
-            </p>
-          </section>
-        </aside>
+        <BoardSettingsDrawer
+          setSettingsOpen={setSettingsOpen}
+          microphonePermission={microphonePermission}
+          cameraPermission={cameraPermission}
+          cameraPromptWaiting={cameraPromptWaiting}
+          boardTheme={boardTheme}
+          cameraCanvasLocked={cameraCanvasLocked}
+          screenUnderlayStatus={screenUnderlayStatus}
+          stopScreenUnderlay={stopScreenUnderlay}
+          setBoardTheme={setBoardTheme}
+          airoSounds={airoSounds}
+          setAiroSounds={setAiroSounds}
+          cameraUnderlayEnabled={cameraUnderlayEnabled}
+          cameraStatus={cameraStatus}
+          setCameraUnderlayEnabled={setCameraUnderlayEnabled}
+          localContrastPlatesEnabled={localContrastPlatesEnabled}
+          setLocalContrastPlatesEnabled={setLocalContrastPlatesEnabled}
+          scrimOpacity={scrimOpacity}
+          scrimOpacityRef={scrimOpacityRef}
+          setScrimOpacity={setScrimOpacity}
+          screenUnderlayNotice={screenUnderlayNotice}
+          recordingState={recordingState}
+          stopStudioRecording={stopStudioRecording}
+          startStudioRecording={startStudioRecording}
+          recordingSeconds={recordingSeconds}
+          recordingNotice={recordingNotice}
+          confidenceThreshold={confidenceThreshold}
+          setConfidenceThreshold={setConfidenceThreshold}
+          autoSnapConnectors={autoSnapConnectors}
+          setAutoSnapConnectors={setAutoSnapConnectors}
+        />
         ) : null}
       </div>
     </main>
   );
-}
-
-function diagramCommandContext(boardSessionId: string) {
-  return {
-    boardSessionId,
-    actorParticipantId: PARTICIPANT_ID,
-    userId: OWNER_USER_ID,
-  };
-}
-
-function appendBoundedBoardEvents(
-  journal: BoardEvent[],
-  events: readonly BoardEvent[],
-  maxEvents = 2_000,
-): void {
-  journal.push(...events.map((event) => structuredClone(event)));
-  if (journal.length > maxEvents) {
-    journal.splice(0, journal.length - maxEvents);
-  }
-}
-
-function createAnnotationRestoreEvents(boardSessionId: string, initial: BoardState, current: BoardState): BoardEvent[] {
-  const events: BoardEvent[] = [];
-  for (const [strokeId, initialStroke] of Object.entries(initial.strokes)) {
-    const currentStroke = current.strokes[strokeId];
-    if (
-      !initialStroke.annotation ||
-      !currentStroke?.annotation ||
-      initialStroke === currentStroke
-    ) {
-      continue;
-    }
-    events.push({
-      ...createEventEnvelope({
-        boardSessionId,
-        actorParticipantId: PARTICIPANT_ID,
-      }),
-      type: "stroke.annotation_updated",
-      strokeId,
-      annotation: initialStroke.annotation,
-      points: initialStroke.points,
-    });
-  }
-  return events;
-}
-
-function screenUnderlayStatusLabel(status: ScreenUnderlayStatus): string {
-  switch (status) {
-    case "idle":
-      return "not selected";
-    case "starting":
-      return "choosing…";
-    case "active":
-      return "live";
-    case "blocked":
-      return "cancelled / blocked";
-    case "error":
-      return "unavailable";
-  }
 }
 
 function isObjectGestureGrabStart(result: GestureResult): boolean {
@@ -11408,99 +9618,6 @@ function getObjectGestureConfidence(result: GestureResult): number {
   );
 }
 
-function objectToolLabel(tool: ObjectDockTool): string {
-  return OBJECT_DOCK.find((item) => item.tool === tool)?.label ?? "Object";
-}
-
-function isScenePlacementTool(tool: CreationToolId): boolean {
-  return (
-    tool === "sticky" ||
-    tool.startsWith("shape:") ||
-    tool.startsWith("connector:") ||
-    tool === "text" ||
-    tool === "section" ||
-    tool === "table" ||
-    tool === "stamp" ||
-    tool === "insert:face-stamp" ||
-    tool === "insert:code-block" ||
-    tool === "insert:mind-map"
-  );
-}
-
-function scenePlacementPreviewTool(tool: CreationToolId): ObjectDockTool {
-  const legacyTool = legacyToolForCreationTool(tool) as ObjectDockTool | null;
-  if (legacyTool && isPlacementTool(legacyTool)) return legacyTool;
-  if (tool === "connector:straight") return "arrow";
-  if (tool.startsWith("connector:")) return "connector";
-  if (tool === "stamp" || tool === "insert:face-stamp") return "circle";
-  return "box";
-}
-
-function sceneElementKindLabel(kind: BoardSceneElement["kind"]): string {
-  return {
-    drawing: "Drawing",
-    sticky: "Sticky note",
-    shape: "Shape",
-    connector: "Connector",
-    text: "Text",
-    section: "Section",
-    table: "Table",
-    stamp: "Stamp",
-    media: "Media",
-    link_preview: "Link preview",
-    code_block: "Code block",
-    mind_map_node: "Mind map",
-  }[kind];
-}
-
-function strokePointBounds(
-  points: readonly Pick<StrokePoint, "x" | "y">[],
-  padding = 0,
-): { x: number; y: number; width: number; height: number } {
-  const xs = points.map(({ x }) => x);
-  const ys = points.map(({ y }) => y);
-  const minX = Math.min(...xs);
-  const maxX = Math.max(...xs);
-  const minY = Math.min(...ys);
-  const maxY = Math.max(...ys);
-  return {
-    x: minX - padding,
-    y: minY - padding,
-    width: Math.max(1, maxX - minX + padding * 2),
-    height: Math.max(1, maxY - minY + padding * 2),
-  };
-}
-
-function drawingElementIntersectsCircle(
-  element: Extract<BoardSceneElement, { kind: "drawing" }>,
-  center: AnnotationPoint,
-  radius: number,
-): boolean {
-  const hitRadius = radius + element.style.thickness / 2;
-  if (element.points.length === 1) {
-    const point = element.points[0]!;
-    return Math.hypot(point.x - center.x, point.y - center.y) <= hitRadius;
-  }
-  for (let index = 1; index < element.points.length; index += 1) {
-    const start = element.points[index - 1];
-    const end = element.points[index];
-    if (start && end && pointToSegmentDistance(center, start, end) <= hitRadius) return true;
-  }
-  return false;
-}
-
-function pointToSegmentDistance(
-  point: AnnotationPoint,
-  start: AnnotationPoint,
-  end: AnnotationPoint,
-): number {
-  const dx = end.x - start.x;
-  const dy = end.y - start.y;
-  if (dx === 0 && dy === 0) return Math.hypot(point.x - start.x, point.y - start.y);
-  const amount = Math.max(0, Math.min(1, ((point.x - start.x) * dx + (point.y - start.y) * dy) / (dx * dx + dy * dy)));
-  return Math.hypot(point.x - (start.x + amount * dx), point.y - (start.y + amount * dy));
-}
-
 function decodeCanvasImage(source: string, signal: AbortSignal): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const image = new Image();
@@ -11522,911 +9639,9 @@ function decodeCanvasImage(source: string, signal: AbortSignal): Promise<HTMLIma
   });
 }
 
-function translateSceneElement(
-  source: BoardSceneElement,
-  dx: number,
-  dy: number,
-): BoardSceneElement {
-  const element = structuredClone(source);
-  element.transform.x += dx;
-  element.transform.y += dy;
-  if (element.kind === "connector") {
-    element.start.point.x += dx;
-    element.start.point.y += dy;
-    element.end.point.x += dx;
-    element.end.point.y += dy;
-    element.controlPoints = element.controlPoints.map((point) => ({ x: point.x + dx, y: point.y + dy }));
-  }
-  if (element.kind === "drawing") {
-    element.points = element.points.map((point) => ({ ...point, x: point.x + dx, y: point.y + dy }));
-  }
-  return element;
-}
 
-function sceneSectionMembers(
-  state: BoardState,
-  section: Extract<BoardSceneElement, { kind: "section" }>,
-): BoardSceneElement[] {
-  const memberIds = new Set<string>();
-  const pendingSections = [section.id];
-  const visitedSections = new Set<string>();
-  while (pendingSections.length > 0) {
-    const sectionId = pendingSections.shift()!;
-    if (visitedSections.has(sectionId)) continue;
-    visitedSections.add(sectionId);
-    const current = state.elements[sectionId];
-    if (current?.kind === "section") {
-      for (const memberId of current.memberIds) memberIds.add(memberId);
-    }
-    for (const element of Object.values(state.elements)) {
-      if (element.sectionId === sectionId) memberIds.add(element.id);
-    }
-    for (const memberId of memberIds) {
-      if (state.elements[memberId]?.kind === "section" && !visitedSections.has(memberId)) {
-        pendingSections.push(memberId);
-      }
-    }
-  }
-  memberIds.delete(section.id);
-  return [...memberIds].flatMap((id) => {
-    const element = state.elements[id];
-    return element?.status === "active" ? [element] : [];
-  });
-}
-
-function buildSceneMovePreview(
-  movement: SceneMoveSnapshot,
-  dx: number,
-  dy: number,
-  baseElements: Readonly<Record<string, BoardSceneElement>>,
-): Record<string, BoardSceneElement> {
-  const elements = { ...baseElements };
-  for (const original of [movement.element, ...movement.relatedElements, ...movement.boundConnectors]) {
-    elements[original.id] = structuredClone(original);
-  }
-  for (const original of [movement.element, ...movement.relatedElements]) {
-    elements[original.id] = translateSceneElement(original, dx, dy);
-  }
-  for (const connector of movement.boundConnectors) {
-    elements[connector.id] = rebindSceneConnector(connector, elements);
-  }
-  return elements;
-}
-
-function buildUniformSceneMoveChanges(
-  state: BoardState,
-  roots: readonly BoardSceneElement[],
-  dx: number,
-  dy: number,
-): { elementId: string; patches: BoardElementPatchOperation[] }[] {
-  const moving = new Map<string, BoardSceneElement>();
-  const enqueue = (element: BoardSceneElement) => {
-    if (element.status === "active" && !moving.has(element.id)) moving.set(element.id, element);
-  };
-  roots.forEach(enqueue);
-  for (const root of roots) {
-    if (root.kind === "section") sceneSectionMembers(state, root).forEach(enqueue);
-  }
-  let discovered = true;
-  while (discovered) {
-    discovered = false;
-    for (const candidate of Object.values(state.elements)) {
-      if (candidate.status !== "active" || moving.has(candidate.id) || !candidate.attachment) continue;
-      const follows = candidate.attachment.kind === "element"
-        ? moving.has(candidate.attachment.elementId)
-        : moving.has(candidate.attachment.tableId);
-      if (follows) {
-        enqueue(candidate);
-        discovered = true;
-      }
-    }
-  }
-  const previewElements = { ...state.elements };
-  for (const element of moving.values()) {
-    previewElements[element.id] = translateSceneElement(element, dx, dy);
-  }
-  const boundConnectors = Object.values(state.elements).filter(
-    (candidate): candidate is Extract<BoardSceneElement, { kind: "connector" }> =>
-      candidate.kind === "connector" &&
-      candidate.status === "active" &&
-      !moving.has(candidate.id) &&
-      Boolean(
-        (candidate.start.binding && moving.has(candidate.start.binding.elementId)) ||
-        (candidate.end.binding && moving.has(candidate.end.binding.elementId)),
-      ),
-  );
-  for (const connector of boundConnectors) {
-    previewElements[connector.id] = rebindSceneConnector(connector, previewElements);
-  }
-  const changes = [...moving.values()].map((element) => ({
-    elementId: element.id,
-    patches: sceneElementMovePatches(element, dx, dy),
-  }));
-  for (const connector of boundConnectors) {
-    const rebound = previewElements[connector.id];
-    if (rebound?.kind === "connector") {
-      changes.push({ elementId: connector.id, patches: connectorGeometryPatches(rebound) });
-    }
-  }
-  for (const root of roots) {
-    if (root.kind === "section") continue;
-    const moved = previewElements[root.id];
-    if (moved) appendSectionContainmentChanges(state, root, moved, changes);
-  }
-  return changes;
-}
-
-function rebindSceneConnector(
-  source: Extract<BoardSceneElement, { kind: "connector" }>,
-  elements: Readonly<Record<string, BoardSceneElement>>,
-): Extract<BoardSceneElement, { kind: "connector" }> {
-  const connector = structuredClone(source);
-  if (connector.start.binding) {
-    const target = elements[connector.start.binding.elementId];
-    if (target?.status === "active") {
-      const previous = connector.start.point;
-      const next = connectorAnchorPoint(target, connector.start.binding.anchor, connector.end.point);
-      connector.start.point = next;
-      if (connector.controlPoints[0]) {
-        connector.controlPoints[0] = {
-          x: connector.controlPoints[0].x + next.x - previous.x,
-          y: connector.controlPoints[0].y + next.y - previous.y,
-        };
-      }
-    }
-  }
-  if (connector.end.binding) {
-    const target = elements[connector.end.binding.elementId];
-    if (target?.status === "active") {
-      const previous = connector.end.point;
-      const next = connectorAnchorPoint(target, connector.end.binding.anchor, connector.start.point);
-      connector.end.point = next;
-      const lastIndex = connector.controlPoints.length - 1;
-      if (lastIndex >= 0 && connector.controlPoints[lastIndex]) {
-        connector.controlPoints[lastIndex] = {
-          x: connector.controlPoints[lastIndex]!.x + next.x - previous.x,
-          y: connector.controlPoints[lastIndex]!.y + next.y - previous.y,
-        };
-      }
-    }
-  }
-  const points = [connector.start.point, ...connector.controlPoints, connector.end.point];
-  const bounds = strokePointBounds(points);
-  connector.transform = { ...bounds, rotation: 0 };
-  return connector;
-}
-
-function connectorAnchorPoint(
-  element: BoardSceneElement,
-  anchor: "top" | "right" | "bottom" | "left" | "center" | "auto" | undefined,
-  toward: AnnotationPoint,
-): AnnotationPoint {
-  const center = elementCenter(element);
-  const { x, y, width, height } = element.transform;
-  if (anchor === "top") return { x: center.x, y };
-  if (anchor === "right") return { x: x + width, y: center.y };
-  if (anchor === "bottom") return { x: center.x, y: y + height };
-  if (anchor === "left") return { x, y: center.y };
-  if (anchor === "center") return center;
-  const dx = toward.x - center.x;
-  const dy = toward.y - center.y;
-  if (Math.abs(dx) < 0.001 && Math.abs(dy) < 0.001) return center;
-  const halfWidth = Math.max(0.5, width / 2);
-  const halfHeight = Math.max(0.5, height / 2);
-  const scale = 1 / Math.max(Math.abs(dx) / halfWidth, Math.abs(dy) / halfHeight);
-  return { x: center.x + dx * scale, y: center.y + dy * scale };
-}
-
-function connectorGeometryPatches(
-  connector: Extract<BoardSceneElement, { kind: "connector" }>,
-): BoardElementPatchOperation[] {
-  return [
-    { op: "field.set", path: ["transform"], value: connector.transform },
-    { op: "field.set", path: ["start", "point"], value: connector.start.point },
-    { op: "field.set", path: ["end", "point"], value: connector.end.point },
-    { op: "field.set", path: ["controlPoints"], value: connector.controlPoints },
-  ];
-}
-
-function appendSectionContainmentChanges(
-  state: BoardState,
-  original: BoardSceneElement,
-  moved: BoardSceneElement,
-  changes: { elementId: string; patches: BoardElementPatchOperation[] }[],
-): void {
-  const nextSection = Object.values(state.elements)
-    .filter(
-      (candidate): candidate is Extract<BoardSceneElement, { kind: "section" }> =>
-        candidate.kind === "section" &&
-        candidate.status === "active" &&
-        candidate.visible &&
-        candidate.id !== moved.id &&
-        sceneElementFitsInside(moved, candidate),
-    )
-    .sort((a, b) => b.zIndex - a.zIndex)[0];
-  const previousSection = original.sectionId
-    ? state.elements[original.sectionId]
-    : null;
-  const previousSectionId = previousSection?.kind === "section" ? previousSection.id : undefined;
-  if (previousSectionId === nextSection?.id) return;
-
-  const movedChange = changes.find(({ elementId }) => elementId === moved.id);
-  const membershipPatch: BoardElementPatchOperation = nextSection
-    ? { op: "field.set", path: ["sectionId"], value: nextSection.id }
-    : { op: "field.unset", path: ["sectionId"] };
-  if (movedChange) movedChange.patches.push(membershipPatch);
-  else changes.push({ elementId: moved.id, patches: [membershipPatch] });
-
-  if (previousSection?.kind === "section") {
-    changes.push({
-      elementId: previousSection.id,
-      patches: [{
-        op: "field.set",
-        path: ["memberIds"],
-        value: previousSection.memberIds.filter((id) => id !== moved.id),
-      }],
-    });
-  }
-  if (nextSection) {
-    changes.push({
-      elementId: nextSection.id,
-      patches: [{
-        op: "field.set",
-        path: ["memberIds"],
-        value: [...new Set([...nextSection.memberIds, moved.id])],
-      }],
-    });
-  }
-}
-
-function sceneElementFitsInside(
-  element: BoardSceneElement,
-  section: Extract<BoardSceneElement, { kind: "section" }>,
-): boolean {
-  const outer = section.transform;
-  const inner = element.transform;
-  return (
-    inner.x >= outer.x &&
-    inner.y >= outer.y &&
-    inner.x + inner.width <= outer.x + outer.width &&
-    inner.y + inner.height <= outer.y + outer.height
-  );
-}
-
-function tableCellIdAtPoint(
-  table: Extract<BoardSceneElement, { kind: "table" }>,
-  point: AnnotationPoint,
-): string | null {
-  const relativeX = (point.x - table.transform.x) / Math.max(1, table.transform.width);
-  const relativeY = (point.y - table.transform.y) / Math.max(1, table.transform.height);
-  if (relativeX < 0 || relativeX > 1 || relativeY < 0 || relativeY > 1) return null;
-  const totalWidth = table.columns.reduce((sum, column) => sum + Math.max(1, column.width), 0);
-  const totalHeight = table.rows.reduce((sum, row) => sum + Math.max(1, row.height), 0);
-  const targetX = relativeX * totalWidth;
-  const targetY = relativeY * totalHeight;
-  let width = 0;
-  const column = table.columns.find((candidate) => {
-    width += Math.max(1, candidate.width);
-    return targetX <= width;
-  });
-  let height = 0;
-  const row = table.rows.find((candidate) => {
-    height += Math.max(1, candidate.height);
-    return targetY <= height;
-  });
-  if (!row || !column) return null;
-  return Object.values(table.cells).find(
-    (cell) => cell.rowId === row.id && cell.columnId === column.id,
-  )?.id ?? null;
-}
-
-/** Whether undoing this entry leaves a redo entry that puts it back exactly. */
-function undoEntryCanBeRedone(action: UndoAction): boolean {
-  if (action.type === "diagram") return Boolean(action.redoEvents?.length);
-  return action.type.startsWith("scene_");
-}
-
-/** The hidden scene copy the reducer keeps of a legacy (Airo-drawn) stroke. */
-function isLegacyStrokeSceneCopy(state: BoardState, id: string): boolean {
-  return Boolean(state.elements[id]?.legacyStrokeId);
-}
-
-/**
- * Legacy strokes the voice reference points at, for the planner: the scene
- * rules can't edit those, so the planner gets them as what "this" means.
- */
-function pointedLegacyStrokeIds(
-  state: BoardState,
-  reference: VoiceReference | null,
-): string[] {
-  if (!reference) return [];
-  const ids = [reference.startTargetId, ...reference.pointedIds].filter(
-    (id): id is string => Boolean(id) && state.strokes[id!]?.status === "committed",
-  );
-  return [...new Set(ids)];
-}
-
-function resolveSceneIntentTargetIds(
-  state: BoardState,
-  target: SceneIntentTarget,
-  selectionIds: readonly string[],
-  reference: VoiceReference | null = null,
-): string[] {
-  if (target.kind === "selection") {
-    return selectionIds.filter((id) => state.elements[id]?.status === "active");
-  }
-  if (target.kind === "contextual") {
-    return resolveContextualSceneTarget(state, target.pronoun, selectionIds, reference);
-  }
-  const requested = normalizeSceneReference(target.label);
-  const matches = Object.values(state.elements)
-    .filter((element) =>
-      element.status === "active" &&
-      sceneElementVisibleForIntent(state, element) &&
-      !element.legacyStrokeId &&
-      sceneElementReferenceLabels(element).some(
-        (label) => normalizeSceneReference(label) === requested,
-      ),
-    )
-    .sort((a, b) => b.zIndex - a.zIndex);
-  // Shape-type names match every shape of that type; a shape whose own label
-  // is the requested name ("User" beside "User 2") is the one meant.
-  const labelled = matches.length > 1
-    ? matches.filter((element) => normalizeSceneReference(sceneElementPlainLabel(element)) === requested)
-    : [];
-  return (labelled.length > 0 ? labelled : matches).map(({ id }) => id);
-}
-
-/**
- * "it", "this", "that", "them": what the hand pointed at while speaking, else
- * the selection, else the shape made or changed most recently. Best guess,
- * never a question; undo is the safety net.
- */
-function resolveContextualSceneTarget(
-  state: BoardState,
-  pronoun: SceneIntentPronoun,
-  selectionIds: readonly string[],
-  reference: VoiceReference | null,
-): string[] {
-  const active = (id: string) => state.elements[id]?.status === "active";
-  const pointed = (reference?.pointedIds ?? []).filter(active);
-  const selected = selectionIds.filter(active);
-  const plural = pronoun === "them" || pronoun === "these" || pronoun === "those";
-  if (plural) {
-    if (pointed.length > 1) return pointed;
-    return selected;
-  }
-  if (pointed.length > 0) {
-    // "that" is the latest thing pointed at; "this" and "it" what was under
-    // the hand as speech began, else the latest.
-    const start = reference?.startTargetId && active(reference.startTargetId) ? reference.startTargetId : null;
-    return [pronoun === "that" ? pointed[pointed.length - 1]! : start ?? pointed[pointed.length - 1]!];
-  }
-  if (selected.length > 0) return [selected[selected.length - 1]!];
-  const recent = Object.values(state.elements)
-    .filter((element) =>
-      element.status === "active" &&
-      element.visible &&
-      element.kind !== "connector" &&
-      element.kind !== "section" &&
-      !element.legacyStrokeId,
-    )
-    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
-  return recent ? [recent.id] : [];
-}
-
-function sceneElementVisibleForIntent(
-  state: BoardState,
-  element: BoardSceneElement,
-): boolean {
-  if (!element.visible) return false;
-  const parent = element.sectionId ? state.elements[element.sectionId] : null;
-  return !(
-    parent?.kind === "section" &&
-    parent.status === "active" &&
-    (!parent.visible || parent.collapsed)
-  );
-}
-
-function sceneElementReferenceLabels(element: BoardSceneElement): string[] {
-  const plain = sceneElementPlainLabel(element).trim();
-  if (element.kind === "shape") {
-    const catalog = shapeCatalogEntry(element.shapeKind);
-    return [plain, catalog.name, catalog.kind, ...catalog.aliases].filter(Boolean);
-  }
-  return [plain || sceneElementKindLabel(element.kind)];
-}
-
-function sceneElementLockedForMutation(
-  state: BoardState,
-  element: BoardSceneElement,
-): boolean {
-  if (element.locked) return true;
-  if (element.kind === "section" && element.lockMode !== "none") return true;
-  const parent = element.sectionId ? state.elements[element.sectionId] : null;
-  return Boolean(
-    parent?.kind === "section" &&
-    parent.status === "active" &&
-    parent.lockMode === "all",
-  );
-}
-
-function sceneElementReferenceLabel(element: BoardSceneElement): string {
-  return sceneElementReferenceLabels(element)[0] || sceneElementKindLabel(element.kind);
-}
-
-function normalizeSceneReference(value: string): string {
-  return value
-    .normalize("NFKC")
-    .toLocaleLowerCase("en-US")
-    .replace(/[^a-z0-9]+/g, " ")
-    .replace(/^(?:(?:the|a|an|another)\s+)+/, "")
-    .replace(/\b(?:dataset|datasets)\b/g, "data")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-function buildSceneFanInContext(state: BoardState, selectionIds: readonly string[]) {
-  const selectedSet = new Set(selectionIds);
-  const elements = Object.values(state.elements)
-    .filter((element) =>
-      element.status === "active" &&
-      sceneElementVisibleForIntent(state, element) &&
-      !element.legacyStrokeId &&
-      element.kind !== "connector" &&
-      element.kind !== "drawing",
-    )
-    .sort((left, right) => left.zIndex - right.zIndex);
-  const ordinals = new Map<string, number>();
-  const objects = elements.map((element) => {
-    const nodeType = element.kind === "shape" ? element.shapeKind : element.kind;
-    const ordinal = (ordinals.get(nodeType) ?? 0) + 1;
-    ordinals.set(nodeType, ordinal);
-    return {
-      label: sceneElementReferenceLabel(element),
-      nodeType,
-      ordinal,
-    };
-  });
-  const labelsById = new Map(elements.map((element) => [element.id, sceneElementReferenceLabel(element)]));
-  const edges = Object.values(state.elements).flatMap((element) => {
-    if (
-      element.kind !== "connector" ||
-      element.status !== "active" ||
-      !sceneElementVisibleForIntent(state, element) ||
-      element.legacyStrokeId ||
-      !element.start.binding ||
-      !element.end.binding
-    ) return [];
-    const from = labelsById.get(element.start.binding.elementId);
-    const to = labelsById.get(element.end.binding.elementId);
-    if (!from || !to) return [];
-    const label = richTextToPlainText(element.label).trim();
-    return [{ from: { label: from }, to: { label: to }, ...(label ? { label } : {}) }];
-  });
-  const selected = elements
-    .filter((element) => selectedSet.has(element.id))
-    .map((element) => {
-      const object = objects[elements.indexOf(element)];
-      return object!;
-    });
-  return {
-    selectionCount: selected.length,
-    selected,
-    objects,
-    edges,
-  };
-}
-
-const OPEN_SPOT_KINDS: ReadonlySet<BoardSceneElement["kind"]> = new Set([
-  "shape",
-  "sticky",
-  "text",
-  "table",
-  "code_block",
-  "mind_map_node",
-]);
-
-const OPEN_SPOT_DIRECTIONS: Readonly<Record<SceneIntentPlacementDirection, readonly [number, number]>> = {
-  right: [1, 0],
-  left: [-1, 0],
-  down: [0, 1],
-  up: [0, -1],
-};
-
-/**
- * Moves a command-created element to the nearest open spot so a run of typed
- * or spoken additions builds a readable diagram instead of a stack. Searches
- * rings of element-sized steps around the requested spot, preferring the
- * requested direction, then the axis-aligned neighbours.
- */
-function openSceneTransform(
-  state: BoardState,
-  transform: BoardSceneElement["transform"],
-  prefer: SceneIntentPlacementDirection,
-): BoardSceneElement["transform"] {
-  const gapX = 48;
-  const gapY = 40;
-  const occupied = Object.values(state.elements)
-    .filter((element) =>
-      element.status === "active" &&
-      element.kind !== "connector" &&
-      element.kind !== "section" &&
-      sceneElementVisibleForIntent(state, element),
-    )
-    .map(({ transform: bounds }) => bounds);
-  const overlaps = (x: number, y: number) => occupied.some((bounds) =>
-    x < bounds.x + bounds.width + gapX &&
-    x + transform.width + gapX > bounds.x &&
-    y < bounds.y + bounds.height + gapY &&
-    y + transform.height + gapY > bounds.y,
-  );
-  if (!overlaps(transform.x, transform.y)) return transform;
-  const [preferX, preferY] = OPEN_SPOT_DIRECTIONS[prefer];
-  const stepX = transform.width + gapX;
-  const stepY = transform.height + gapY;
-  for (let ring = 1; ring <= 8; ring += 1) {
-    const offsets: [number, number][] = [];
-    for (let column = -ring; column <= ring; column += 1) {
-      for (let row = -ring; row <= ring; row += 1) {
-        if (Math.max(Math.abs(column), Math.abs(row)) === ring) offsets.push([column, row]);
-      }
-    }
-    offsets.sort(([ax, ay], [bx, by]) =>
-      (bx * preferX + by * preferY) - (ax * preferX + ay * preferY) ||
-      (Math.abs(ax) + Math.abs(ay)) - (Math.abs(bx) + Math.abs(by)),
-    );
-    for (const [column, row] of offsets) {
-      const x = transform.x + column * stepX;
-      const y = transform.y + row * stepY;
-      if (!overlaps(x, y)) return { ...transform, x, y };
-    }
-  }
-  return transform;
-}
-
-/** Numbers a generated name ("User 2") already on the board so each element stays addressable by name. */
-function uniqueGeneratedSceneLabel(state: BoardState, label: string): string {
-  const taken = new Set(
-    Object.values(state.elements)
-      .filter((element) => element.status === "active")
-      .map((element) => normalizeSceneReference(sceneElementPlainLabel(element))),
-  );
-  if (!taken.has(normalizeSceneReference(label))) return label;
-  for (let suffix = 2; ; suffix += 1) {
-    const candidate = `${label} ${suffix}`;
-    if (!taken.has(normalizeSceneReference(candidate))) return candidate;
-  }
-}
-
-type InlineTextElement = Extract<BoardSceneElement, { kind: "sticky" | "shape" | "text" | "mind_map_node" }>;
-
-function isInlineTextEditable(element: BoardSceneElement): element is InlineTextElement {
-  return (
-    element.kind === "sticky" ||
-    element.kind === "shape" ||
-    element.kind === "text" ||
-    element.kind === "mind_map_node"
-  );
-}
-
-/**
- * Places the on-canvas text editor over its element in the board area's
- * coordinates. Sections edit their title in a strip along the top edge.
- */
-function sceneTextEditorBounds(
-  element: InlineTextElement | Extract<BoardSceneElement, { kind: "section" }>,
-  viewport: BoardViewport,
-  canvas: HTMLCanvasElement | null,
-): { left: number; top: number; width: number; height: number } | null {
-  if (!canvas) return null;
-  const area = canvas.closest(".board-area")?.getBoundingClientRect();
-  const canvasRect = canvas.getBoundingClientRect();
-  const offsetX = area ? canvasRect.left - area.left : 0;
-  const offsetY = area ? canvasRect.top - area.top : 0;
-  const { x, y, width, height } = element.transform;
-  const topLeft = screenPointFromBoard(viewport, { x, y });
-  const bottomRight = screenPointFromBoard(viewport, { x: x + width, y: y + height });
-  const editorWidth = Math.max(160, bottomRight.x - topLeft.x);
-  const editorHeight = element.kind === "section" ? 44 : Math.max(48, bottomRight.y - topLeft.y);
-  const centerX = (topLeft.x + bottomRight.x) / 2;
-  const top = element.kind === "section"
-    ? topLeft.y
-    : (topLeft.y + bottomRight.y) / 2 - editorHeight / 2;
-  return {
-    left: centerX - editorWidth / 2 + offsetX,
-    top: top + offsetY,
-    width: editorWidth,
-    height: editorHeight,
-  };
-}
-
-function sceneIntentPlacementPoint(
-  target: BoardSceneElement,
-  direction: "left" | "right" | "up" | "down",
-): AnnotationPoint {
-  const center = elementCenter(target);
-  const horizontal = target.transform.width / 2 + 180;
-  const vertical = target.transform.height / 2 + 130;
-  return {
-    x: center.x + (direction === "left" ? -horizontal : direction === "right" ? horizontal : 0),
-    y: center.y + (direction === "up" ? -vertical : direction === "down" ? vertical : 0),
-  };
-}
-
-function sceneIntentFeedback(intent: Exclude<BoardSceneIntent, { type: "invalid" }>): string {
-  switch (intent.type) {
-    case "create": return `Add ${intent.kind.replaceAll("_", " ")}`;
-    case "create_connected": return "Add and connect shape";
-    case "connect": return "Connect board elements";
-    case "rename": return "Rename board element";
-    case "delete": return "Delete board element";
-    case "move": return "Move board element";
-    case "resize": return "Resize selected object";
-    case "style": return "Color selected object";
-    case "select_all": return "Select every object";
-    case "group": return "Create section around selection";
-    case "layout": return "Lay out board elements";
-    case "move_to": return "Move board element";
-    case "change_shape": return "Change shape type";
-    case "reorder": return intent.position === "front" ? "Bring to front" : "Send to back";
-    case "undo": return intent.count > 1 ? `Undo ${intent.count} changes` : "Undo";
-    case "redo": return intent.count > 1 ? `Redo ${intent.count} changes` : "Redo";
-    case "correct": return "Correct the last change";
-    case "zoom_to_fit": return "Zoom to fit";
-    case "focus": return "Focus";
-  }
-}
-
-function sceneElementPlainLabel(element: BoardSceneElement): string {
-  switch (element.kind) {
-    case "sticky":
-    case "shape":
-    case "text":
-    case "mind_map_node":
-      return richTextToPlainText(element.content);
-    case "connector":
-      return richTextToPlainText(element.label);
-    case "section":
-      return richTextToPlainText(element.title);
-    case "table":
-      return Object.values(element.cells).map((cell) => richTextToPlainText(cell.content)).find(Boolean) ?? "Table";
-    case "stamp":
-      return element.label ?? element.emoji;
-    case "media":
-      return element.altText || element.asset.fileName || "Media";
-    case "link_preview":
-      return element.title ?? element.url;
-    case "code_block":
-      return element.code.split("\n", 1)[0] ?? "Code block";
-    case "drawing":
-      return element.drawingKind;
-  }
-}
-
-function sceneElementRenamePatches(
-  element: BoardSceneElement,
-  label: string,
-): BoardElementPatchOperation[] {
-  switch (element.kind) {
-    case "sticky":
-    case "shape":
-    case "text":
-    case "mind_map_node":
-      return [{ op: "field.set", path: ["content"], value: createRichTextDocument(label) }];
-    case "connector":
-      return [{ op: "field.set", path: ["label"], value: createRichTextDocument(label) }];
-    case "section":
-      return [{ op: "field.set", path: ["title"], value: createRichTextDocument(label) }];
-    case "table": {
-      const cell = Object.values(element.cells)[0];
-      return cell
-        ? [{ op: "table.cell.patched", cellId: cell.id, patch: { content: createRichTextDocument(label) } }]
-        : [];
-    }
-    case "stamp":
-      return [{ op: "field.set", path: ["label"], value: label }];
-    case "media":
-      return [{ op: "field.set", path: ["altText"], value: label }];
-    case "link_preview":
-      return [{ op: "field.set", path: ["title"], value: label }];
-    case "code_block":
-      return [{ op: "field.set", path: ["code"], value: label }];
-    case "drawing":
-      return [{ op: "field.set", path: ["metadata", "label"], value: label }];
-  }
-}
-
-function sceneElementMovePatches(
-  element: BoardSceneElement,
-  dx: number,
-  dy: number,
-): BoardElementPatchOperation[] {
-  const moved = translateSceneElement(element, dx, dy);
-  const patches: BoardElementPatchOperation[] = [
-    { op: "field.set", path: ["transform", "x"], value: moved.transform.x },
-    { op: "field.set", path: ["transform", "y"], value: moved.transform.y },
-  ];
-  if (moved.kind === "connector") {
-    patches.push(
-      { op: "field.set", path: ["start", "point"], value: moved.start.point },
-      { op: "field.set", path: ["end", "point"], value: moved.end.point },
-      { op: "field.set", path: ["controlPoints"], value: moved.controlPoints },
-    );
-  }
-  if (moved.kind === "drawing") {
-    patches.push({ op: "field.set", path: ["points"], value: moved.points });
-  }
-  return patches;
-}
-
-function sceneElementColorPatches(
-  element: BoardSceneElement,
-  color: string,
-): BoardElementPatchOperation[] {
-  switch (element.kind) {
-    case "drawing":
-    case "connector":
-      return [{ op: "field.set", path: ["style", "color"], value: color }];
-    case "sticky":
-      return [{ op: "field.set", path: ["color"], value: color }];
-    case "shape":
-    case "section":
-      return [{ op: "field.set", path: ["style", "fill"], value: color }];
-    case "text":
-      return [{ op: "field.set", path: ["style", "color"], value: color }];
-    case "mind_map_node":
-      return [{ op: "field.set", path: ["style", "fill"], value: color }];
-    case "table":
-      return Object.values(element.cells).map((cell) => ({
-        op: "table.cell.patched" as const,
-        cellId: cell.id,
-        patch: { style: { ...cell.style, fill: color } },
-      }));
-    default:
-      return [{ op: "field.set", path: ["metadata", "accentColor"], value: color }];
-  }
-}
-
-function elementCenter(element: BoardSceneElement): AnnotationPoint {
-  if (element.kind === "connector") {
-    return {
-      x: (element.start.point.x + element.end.point.x) / 2,
-      y: (element.start.point.y + element.end.point.y) / 2,
-    };
-  }
-  return {
-    x: element.transform.x + element.transform.width / 2,
-    y: element.transform.y + element.transform.height / 2,
-  };
-}
-
-function boundsBetween(
-  start: AnnotationPoint,
-  end: AnnotationPoint,
-): BoardSceneElement["transform"] {
-  return {
-    x: Math.min(start.x, end.x),
-    y: Math.min(start.y, end.y),
-    width: Math.max(1, Math.abs(end.x - start.x)),
-    height: Math.max(1, Math.abs(end.y - start.y)),
-    rotation: 0,
-  };
-}
-
-function sceneElementUnionBounds(
-  elements: readonly BoardSceneElement[],
-  padding = 0,
-): { x: number; y: number; width: number; height: number } {
-  const left = Math.min(...elements.map((element) => element.transform.x));
-  const top = Math.min(...elements.map((element) => element.transform.y));
-  const right = Math.max(...elements.map((element) => element.transform.x + element.transform.width));
-  const bottom = Math.max(...elements.map((element) => element.transform.y + element.transform.height));
-  return {
-    x: left - padding,
-    y: top - padding,
-    width: right - left + padding * 2,
-    height: bottom - top + padding * 2,
-  };
-}
-
-function layoutSceneElements(
-  elements: readonly BoardSceneElement[],
-  direction: Extract<BoardSceneIntent, { type: "layout" }>["direction"],
-): Map<string, AnnotationPoint> {
-  const ordered = [...elements].sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
-  const originX = Math.min(...ordered.map((element) => element.transform.x));
-  const originY = Math.min(...ordered.map((element) => element.transform.y));
-  const gap = 48;
-  const positions = new Map<string, AnnotationPoint>();
-  const columns = direction === "grid" ? Math.max(1, Math.ceil(Math.sqrt(ordered.length))) : ordered.length;
-  let horizontalCursor = originX;
-  let verticalCursor = originY;
-  ordered.forEach((element, index) => {
-    if (direction === "grid") {
-      const column = index % columns;
-      const row = Math.floor(index / columns);
-      const maxWidth = Math.max(...ordered.map((candidate) => candidate.transform.width));
-      const maxHeight = Math.max(...ordered.map((candidate) => candidate.transform.height));
-      positions.set(element.id, { x: originX + column * (maxWidth + gap), y: originY + row * (maxHeight + gap) });
-      return;
-    }
-    if (direction === "left_to_right" || direction === "right_to_left") {
-      positions.set(element.id, { x: horizontalCursor, y: originY });
-      horizontalCursor += element.transform.width + gap;
-    } else {
-      positions.set(element.id, { x: originX, y: verticalCursor });
-      verticalCursor += element.transform.height + gap;
-    }
-  });
-  if (direction === "right_to_left" || direction === "bottom_to_top") {
-    const values = [...positions.values()].reverse();
-    ordered.forEach((element, index) => positions.set(element.id, values[index]!));
-  }
-  return positions;
-}
-
-function mindMapDirectionOffset(
-  direction: Extract<BoardSceneElement, { kind: "mind_map_node" }>["relation"]["direction"],
-  transform: BoardSceneElement["transform"],
-): AnnotationPoint {
-  const horizontal = transform.width + 120;
-  const vertical = transform.height + 96;
-  if (direction === "left") return { x: -horizontal, y: 0 };
-  if (direction === "up") return { x: 0, y: -vertical };
-  if (direction === "down") return { x: 0, y: vertical };
-  return { x: horizontal, y: 0 };
-}
-
-function truncateSpeechTranscript(transcript: string, maxLength = 64): string {
-  const normalized = transcript.trim();
-  if (normalized.length <= maxLength) {
-    return normalized;
-  }
-  return `${normalized.slice(0, maxLength - 1).trimEnd()}…`;
-}
-
-/**
- * Speech recognizers commonly render “add a database, uh, later that is
- * connected to service” as one sentence. Convert that safe, explicit pattern
- * into the same atomic create+connect plan the semantic planner would produce,
- * so it never falls back to a manual Send click when the semantic provider is
- * unavailable.
- */
-function expandSpokenCreateAndConnect(text: string): [string, string] | null {
-  const match =
-    /^(?:add|create|insert|place|make)\s+(?:(?:a|an|the)\s+)?(process|service|database|queue|user|api|decision|note|component|circle|rectangle|document)\b[\s,]*(?:(?:uh|um|er|erm|like|then|later|layer)[\s,]*)*(?:that\s+)?(?:is\s+)?connected\s+to\s+(?:the\s+)?(.+?)\s*[.!?]?$/i.exec(
-      text.trim(),
-    );
-  const nodeType = match?.[1]?.trim();
-  const target = match?.[2]?.trim().replace(/[.!?]+$/, "");
-  if (!nodeType || !target) {
-    return null;
-  }
-  return [`add a ${nodeType} here`, `connect this to ${target}`];
-}
-
-function speechRecognitionLabel(status: SpeechRecognitionStatus): string {
-  switch (status) {
-    case "wake-detected":
-      return "wake word detected";
-    case "wake-missing":
-      return "wake word not detected";
-    case "command-recognized":
-      return "command recognized";
-    case "interpreting":
-      return "understanding command";
-    case "command-rejected":
-      return "command not understood";
-    case "hearing":
-      return "hearing speech";
-    case "waiting":
-      return "listening";
-    case "error":
-      return "speech error";
-    case "idle":
-      return "stopped";
-  }
+function prefersReducedMotion(): boolean {
+  return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 }
 
 function nextAnimationFrame(): Promise<void> {
@@ -12441,81 +9656,4 @@ function getCanvasPoint(event: ReactPointerEvent<HTMLCanvasElement>): { x: numbe
     x: event.clientX - rect.left,
     y: event.clientY - rect.top,
   };
-}
-
-function getAnnotationHandleAtPoint(
-  annotation: StrokeAnnotation,
-  point: AnnotationPoint,
-): AnnotationResizeHandle | null {
-  const hitRadius = 12;
-  if (annotation.bounds) {
-    const { x, y, width, height } = annotation.bounds;
-    const handles: readonly { handle: AnnotationResizeHandle; point: AnnotationPoint }[] = [
-      { handle: "nw", point: { x, y } },
-      { handle: "ne", point: { x: x + width, y } },
-      { handle: "sw", point: { x, y: y + height } },
-      { handle: "se", point: { x: x + width, y: y + height } },
-    ];
-    return (
-      handles.find((item) => Math.hypot(item.point.x - point.x, item.point.y - point.y) <= hitRadius)
-        ?.handle ?? null
-    );
-  }
-
-  if (annotation.start && Math.hypot(annotation.start.x - point.x, annotation.start.y - point.y) <= hitRadius) {
-    return "start";
-  }
-  if (annotation.end && Math.hypot(annotation.end.x - point.x, annotation.end.y - point.y) <= hitRadius) {
-    return "end";
-  }
-
-  return null;
-}
-
-// Committed diagram objects in a stable order, for keyboard Tab cycling.
-function getSelectableAnnotationIds(state: BoardState): string[] {
-  return Object.values(state.strokes)
-    .filter((stroke) => stroke.status === "committed" && stroke.annotation)
-    .sort((a, b) =>
-      a.createdAt < b.createdAt
-        ? -1
-        : a.createdAt > b.createdAt
-          ? 1
-          : a.id < b.id
-            ? -1
-            : 1,
-    )
-    .map((stroke) => stroke.id);
-}
-
-function formatRecordingClock(totalSeconds: number): string {
-  const minutes = Math.floor(totalSeconds / 60);
-  const seconds = totalSeconds % 60;
-  return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
-}
-
-/**
- * The Airo panel's show/hide choice. A new key: the panel used to start open,
- * and now starts hidden for everyone until they choose to show it.
- */
-const COPILOT_VISIBILITY_KEY = "airboard.copilot.v2";
-
-/**
- * Whether the Airo panel opens with the board: hidden by default, so voice,
- * hands and the on-board notices carry the board; shown only once the person
- * chose to show it. On a phone it would cover the canvas, so it starts hidden.
- */
-function copilotStartsOpen(): boolean {
-  if (typeof window === "undefined") return false;
-  if (window.matchMedia?.("(max-width: 700px)").matches) return false;
-  try {
-    return window.localStorage.getItem(COPILOT_VISIBILITY_KEY) === "open";
-  } catch {
-    return false;
-  }
-}
-
-/** Canvas width the open Airo panel covers on the right. */
-function copilotRightInset(panelOpen: boolean, canvasWidth: number): number {
-  return panelOpen ? Math.min(400, canvasWidth * 0.45) : 0;
 }

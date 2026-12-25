@@ -1,6 +1,7 @@
 import { createHmac } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { createRateLimiter } from "./security";
+import { COUNT_TIMEOUT_MS, within } from "./timeLimit";
 
 export type SharedRateLimiter = {
   /** True when the caller identified by `key` is within its budget. */
@@ -17,8 +18,8 @@ export type SharedRateLimiter = {
  *
  * Keys are hashed with a server secret before they leave the process, so no
  * address or account id is stored, and an IP address can't be recovered by
- * hashing every address. A failed count lets the request through: a database
- * blip must not turn the API off, and the local window still applies.
+ * hashing every address. A failed or slow count lets the request through: a
+ * database blip must not turn the API off, and the local window still applies.
  */
 export function createSharedRateLimiter(options: {
   /** Names the limit in the shared table, e.g. "intent". */
@@ -38,12 +39,12 @@ export function createSharedRateLimiter(options: {
       if (!local.allow(key)) return false;
       if (!client) return true;
       try {
-        const { data, error } = await client.rpc("consume_rate_limit", {
+        const { data, error } = await within(COUNT_TIMEOUT_MS, client.rpc("consume_rate_limit", {
           p_bucket: bucket,
           p_key_hash: hashRateLimitKey(key, keySecret),
           p_window_seconds: windowSeconds,
           p_max: max,
-        });
+        }));
         if (error) throw error;
         return data !== false;
       } catch (error) {

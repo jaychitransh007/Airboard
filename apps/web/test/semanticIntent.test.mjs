@@ -317,12 +317,12 @@ test("rejects malformed plans and provider metadata", async () => {
   }
 });
 
-test("surfaces provider-specific errors and request IDs", async () => {
+test("a provider error keeps its code, and tells the person what they can do instead of what broke", async () => {
   const cases = [
-    ["SEMANTIC_INTENT_PROVIDER_AUTH_FAILED", "API key was rejected"],
-    ["SEMANTIC_INTENT_QUOTA_EXHAUSTED", "quota is exhausted"],
-    ["SEMANTIC_INTENT_RATE_LIMITED", "rate-limited"],
-    ["SEMANTIC_INTENT_MODEL_UNAVAILABLE", "model is unavailable"],
+    ["SEMANTIC_INTENT_PROVIDER_AUTH_FAILED", "only follow simple commands"],
+    ["SEMANTIC_INTENT_QUOTA_EXHAUSTED", "only follow simple commands"],
+    ["SEMANTIC_INTENT_RATE_LIMITED", "busy right now"],
+    ["SEMANTIC_INTENT_MODEL_UNAVAILABLE", "only follow simple commands"],
   ];
   for (const [code, phrase] of cases) {
     await assert.rejects(
@@ -344,6 +344,7 @@ test("surfaces provider-specific errors and request IDs", async () => {
         assert.ok(error instanceof SemanticIntentClientError);
         assert.equal(error.code, code);
         assert.match(error.message, new RegExp(phrase, "i"));
+        assert.doesNotMatch(error.message, /key|quota|model|provider/i);
         assert.equal(error.providerRequestId, "req_failure");
         return true;
       },

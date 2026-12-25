@@ -116,6 +116,13 @@ test("camera recovery never retries a permission refusal", () => {
   assert.equal(shouldRetryCameraStart(new Error("tracker")), true);
 });
 
+test("a camera that never ran is tried again when it is busy, not when there is none", () => {
+  assert.equal(shouldRetryCameraStart({ name: "NotReadableError" }, true), true, "camera busy in another app");
+  assert.equal(shouldRetryCameraStart(new Error("tracker"), true), true);
+  assert.equal(shouldRetryCameraStart({ name: "NotFoundError" }, true), false, "no camera");
+  assert.equal(shouldRetryCameraStart({ name: "NotAllowedError" }, true), false);
+});
+
 test("frames without a tracked hand let the last point go stale", () => {
   const recorder = new HandPointingRecorder();
   recorder.observe({ now: 1_000, boardPoint: { x: 5, y: 5 }, targetId: "a", tracked: true });

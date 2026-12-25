@@ -3,6 +3,7 @@ import type { SemanticIntentRuntimeConfig } from "./semanticIntent/types";
 import type { DailyUsageLimits } from "./dailyUsage";
 
 const DEEPGRAM_FLUX_MODELS = new Set(["flux-general-en", "flux-general-multi"]);
+const DEEPGRAM_FLUX_URL = "wss://api.deepgram.com/v2/listen";
 
 export type ApiConfig = {
   host: string;
@@ -248,6 +249,10 @@ export function loadSemanticIntentConfig(
     "AIRBOARD_INTENT_SERVICE_TIER",
   );
   const apiKey = (env.AIRBOARD_INTENT_API_KEY ?? env.OPENAI_API_KEY)?.trim();
+  // Streaming ends the wait at the finished tool call instead of after the
+  // whole response body (about 0.3 s less per planner call, 2026-11-15).
+  const stream =
+    parseChoice(env.AIRBOARD_INTENT_STREAM, "on", ["on", "off"] as const, "AIRBOARD_INTENT_STREAM") === "on";
 
   return {
     provider,
@@ -279,6 +284,7 @@ export function loadSemanticIntentConfig(
       4_000,
       "AIRBOARD_INTENT_MAX_TRANSCRIPT_CHARACTERS",
     ),
+    stream,
     ...(apiKey ? { apiKey } : {}),
   };
 }
@@ -307,6 +313,27 @@ export function loadTranscriptionConfig(
   }
 
   const apiKey = env.DEEPGRAM_API_KEY?.trim();
+  const providerWebSocketUrl = validateWebSocketUrl(
+    env.DEEPGRAM_WEBSOCKET_URL?.trim() || DEEPGRAM_FLUX_URL,
+    "DEEPGRAM_WEBSOCKET_URL",
+  );
+  const fallbackSetting = env.DEEPGRAM_FALLBACK_WEBSOCKET_URL?.trim() || DEEPGRAM_FLUX_URL;
+  const fallbackWebSocketUrl =
+    fallbackSetting.toLowerCase() === "off"
+      ? undefined
+      : validateWebSocketUrl(fallbackSetting, "DEEPGRAM_FALLBACK_WEBSOCKET_URL");
+  // Versioned model names work only on api.deepgram.com so far; Deepgram says
+  // its other regions will follow.
+  const versionedHosts = splitList(env.DEEPGRAM_FLUX_VERSIONED_HOSTS?.toLowerCase());
+  const fluxVersion = (env.DEEPGRAM_FLUX_VERSION?.trim() || "v1.0").toLowerCase();
+  if (fluxVersion !== "off" && !/^v\d+\.\d+$/.test(fluxVersion)) {
+    throw new Error("DEEPGRAM_FLUX_VERSION must look like v1.0, or be off.");
+  }
+  // Drawing while people speak and hand tracking in its own thread stay off in
+  // production until the operator turns them on.
+  const newFeatureDefault = env.NODE_ENV === "production" ? "off" : "on";
+  const readSwitch = (name: "AIRBOARD_LIVE_DRAWING" | "AIRBOARD_HAND_TRACKING_WORKER") =>
+    parseChoice(env[name], newFeatureDefault, ["on", "off"] as const, name) === "on";
   const eotThreshold = parseNumber(
     env.AIRBOARD_TRANSCRIPTION_EOT_THRESHOLD,
     0.7,
@@ -336,8 +363,10 @@ export function loadTranscriptionConfig(
       env.AIRBOARD_TRANSCRIPTION_KEYTERMS ??
         "Airo,Airboard,Hey Airo,Airo add a circle here,Airo add a user here,Airo connect User to API,Airo confirm,Airo cancel,add a circle here,add a user here,add an API here,add a database here,add a service here,add a queue here,connect User to API,API,database,queue,connector,service,circle,user,payment",
     ).slice(0, 100),
-    providerWebSocketUrl:
-      env.DEEPGRAM_WEBSOCKET_URL?.trim() || "wss://api.deepgram.com/v2/listen",
+    providerWebSocketUrl,
+    ...(fallbackWebSocketUrl && fallbackWebSocketUrl !== providerWebSocketUrl
+      ? { fallbackWebSocketUrl }
+      : {}),
     connectTimeoutMs: parseNumber(
       env.AIRBOARD_TRANSCRIPTION_CONNECT_TIMEOUT_MS,
       10_000,
@@ -345,6 +374,19 @@ export function loadTranscriptionConfig(
       30_000,
       "AIRBOARD_TRANSCRIPTION_CONNECT_TIMEOUT_MS",
     ),
+    primaryTimeoutMs: parseNumber(
+      env.AIRBOARD_TRANSCRIPTION_PRIMARY_TIMEOUT_MS,
+      1_500,
+      250,
+      10_000,
+      "AIRBOARD_TRANSCRIPTION_PRIMARY_TIMEOUT_MS",
+    ),
+    ...(fluxVersion !== "off" ? { fluxVersion } : {}),
+    fluxVersionedHosts: versionedHosts.length ? versionedHosts : ["api.deepgram.com"],
+    features: {
+      liveDrawing: readSwitch("AIRBOARD_LIVE_DRAWING"),
+      handTrackingWorker: readSwitch("AIRBOARD_HAND_TRACKING_WORKER"),
+    },
     eotThreshold,
     eotTimeoutMs: parseNumber(
       env.AIRBOARD_TRANSCRIPTION_EOT_TIMEOUT_MS,
@@ -442,5 +484,20 @@ function validateHttpUrl(input: string, name: string): string {
   if (url.protocol !== "https:" && url.protocol !== "http:") {
     throw new Error(`${name} must use HTTP or HTTPS.`);
   }
+  return url.toString();
+}
+
+function validateWebSocketUrl(input: string, name: string): string {
+  let url: URL;
+  try {
+    url = new URL(input);
+  } catch {
+    throw new Error(`${name} must be a valid WebSocket URL.`);
+  }
+  if (url.protocol !== "wss:" && url.protocol !== "ws:") {
+    throw new Error(`${name} must use ws:// or wss://.`);
+  }
+  // A bare host means the Flux path, so both spellings compare as one address.
+  if (url.pathname === "/") url.pathname = "/v2/listen";
   return url.toString();
 }

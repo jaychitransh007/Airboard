@@ -1,3 +1,4 @@
+import { inferSemanticNodeForLabel } from "./semanticCapabilities.ts";
 import { canonicalShapeKind, BOARD_SHAPE_CATALOG, defaultCommandShapeLabel } from "./shapeCatalog.ts";
 import type {
   BoardElementKind,
@@ -147,6 +148,16 @@ const SHAPE_TERMS = BOARD_SHAPE_CATALOG.flatMap((entry) =>
 ).sort((a, b) => b.term.length - a.term.length);
 
 /**
+ * System words the catalog has no name for, each drawn as the AI planner draws
+ * it. They are read for creating only and are not catalog aliases, because
+ * those also decide which shapes "delete the cache" finds.
+ */
+const CREATE_ONLY_TERMS = ["cache", "load balancer", "browser", "mobile app", "bucket", "worker"].flatMap((term) => {
+  const kind = inferSemanticNodeForLabel(term).shape;
+  return kind ? [{ term, kind }] : [];
+});
+
+/**
  * A create may describe its shape in a few words ("a payment service", "the
  * orders queue"). A longer lead-in, or one with a conjunction, pronoun,
  * relation or second verb in it, is a sentence that merely ends in a shape
@@ -177,6 +188,42 @@ const NON_NAMING_MODIFIERS = new Set([
 function describesShape(words: string): boolean {
   const list = words.split(" ").filter(Boolean);
   return list.length <= MAX_SHAPE_DESCRIPTION_WORDS && !list.some((word) => NOT_A_SHAPE_DESCRIPTION.has(word));
+}
+
+/**
+ * Words that make a system word the place something happens ("put files in a
+ * bucket", "put requests through load balancer") or an ordinary verb ("make
+ * sure we cache") instead of the shape.
+ */
+const NOT_BEFORE_CREATE_ONLY_TERM = new Set([
+  "in", "inside", "within", "on", "at", "about", "behind", "through", "via", "using", "per", "over",
+  "around", "across", "outside", "toward", "towards", "against", "without", "than", "not",
+  "near", "nearby", "opposite", "beyond", "off",
+  "sure", "i", "we", "you",
+]);
+const DETERMINERS = new Set(["a", "an", "the", "my", "our", "your"]);
+
+function createOnlyTerm(source: string, phrase: string): (typeof CREATE_ONLY_TERMS)[number] | undefined {
+  // "add Redis, load balancer" is a list; the phrase no longer has the comma.
+  if (/[,;:]\s*\S/.test(source.split(/\s(?:named|called)\s/i)[0]!)) return undefined;
+  const input = normalize(source);
+  const article = /^\S+ an? /.test(input);
+  return CREATE_ONLY_TERMS.find(({ term }) => {
+    if (phrase === term) return true;
+    if (!phrase.endsWith(` ${term}`)) return false;
+    const before = phrase.slice(0, -term.length - 1);
+    if (!describesShape(before)) return false;
+    const words = before.split(" ");
+    // "make users clear cache" says what something should do; it names no shape.
+    if (input.startsWith("make ") && !article && words.filter((word) => !NON_NAMING_MODIFIERS.has(word)).length > 1) {
+      return false;
+    }
+    return !words.some((word, index) =>
+      // Right after "a" it is part of the name: "an in memory cache".
+      (NOT_BEFORE_CREATE_ONLY_TERM.has(word) && !(article && index === 0)) ||
+      // An article after the first word starts a second thing: "make the API a cache".
+      (index > 0 && DETERMINERS.has(word)));
+  });
 }
 
 /**
@@ -224,10 +271,10 @@ function parseCommand(sentence: string): Exclude<BoardSceneIntent, { type: "corr
   const input = normalize(sourceWithPlacement);
   if (!input) return null;
 
-  // A disconnected-line instruction is a repair of an existing legacy
-  // connector, not a request to create a new v2 connector between labels.
-  // Leave it to the established graph-repair grammar, which can inspect the
-  // connector's bindings and fail closed when the candidate is ambiguous.
+  // A disconnected-line instruction asks to repair an existing connector,
+  // not to create a new one between labels. Leave it to the attach_connection
+  // grammar, which explains that no visually disconnected line can be
+  // attached (only legacy annotation connectors could be; they are gone).
   if (/^connect (?:the )?existing disconnected line\b/.test(input)) return null;
 
   const edit = parseElementEdit(input, sourceWithPlacement, Boolean(pointerMatch));
@@ -492,7 +539,9 @@ function parseCreate(
     "i",
   ).exec(connectedSource);
   if (connectedCreate) {
-    const shapeKind = canonicalShapeKind(connectedCreate[1] ?? "");
+    const spoken = normalize(connectedCreate[1] ?? "");
+    const systemWord = CREATE_ONLY_TERMS.find(({ term }) => term === spoken);
+    const shapeKind = canonicalShapeKind(spoken) ?? systemWord?.kind;
     const to = parseShortTarget(connectedCreate[3] ?? "", { keepCase: true });
     if (shapeKind && to && !placement) {
       return {
@@ -502,7 +551,7 @@ function parseCreate(
         pathKind: "bent",
         ...shapeLabelFields(
           cleanLabel(connectedCreate[2]),
-          defaultCommandShapeLabel(shapeKind, connectedCreate[1]),
+          systemWord ? capitalizeWords(systemWord.term) : defaultCommandShapeLabel(shapeKind, spoken),
         ),
       };
     }
@@ -566,11 +615,13 @@ function parseCreate(
   const exact = canonicalShapeKind(phrase);
   const contained = exact ? null : SHAPE_TERMS.find(({ term }) =>
     phrase.endsWith(` ${term}`) && describesShape(phrase.slice(0, -term.length - 1)));
-  const shapeKind = (exact ?? contained?.kind) as ShapeKind | null;
+  // A comma before the placement ("add a cache, next to the API") leaves a trailing space.
+  const systemWord = exact || contained ? undefined : createOnlyTerm(source, phrase.trim());
+  const shapeKind = (exact ?? contained?.kind ?? systemWord?.kind) as ShapeKind | undefined;
   if (!shapeKind) return null;
-  const spokenTerm = exact ? phrase : contained!.term;
-  const generated = defaultCommandShapeLabel(shapeKind, spokenTerm);
-  const descriptive = contained ? descriptiveLabel(source, phrase, contained.term, generated) : null;
+  const spokenTerm = contained?.term ?? systemWord?.term ?? phrase;
+  const generated = systemWord ? capitalizeWords(systemWord.term) : defaultCommandShapeLabel(shapeKind, spokenTerm);
+  const descriptive = exact ? null : descriptiveLabel(source, phrase, spokenTerm, generated);
   return {
     type: "create",
     kind: "shape",
@@ -592,9 +643,9 @@ function descriptiveLabel(
   term: string,
   generated: string | null,
 ): string | null {
-  const phraseWords = phrase.split(" ");
+  const phraseWords = phrase.trim().split(" ");
   const modifierCount = phraseWords.length - term.split(" ").length;
-  const sourceWords = normalizeKeepCase(source).split(" ");
+  const sourceWords = normalizeKeepCase(source).trim().split(" ");
   const namedIndex = sourceWords.findIndex((word, index) => index > 0 && /^(?:named|called)$/i.test(word));
   const phraseEnd = namedIndex >= 0 ? namedIndex : sourceWords.length;
   const phraseSourceWords = sourceWords.slice(phraseEnd - phraseWords.length, phraseEnd);
@@ -840,6 +891,10 @@ function normalizeKeepCase(value: string): string {
 
 function capitalize(word: string): string {
   return word ? word[0]!.toUpperCase() + word.slice(1) : word;
+}
+
+function capitalizeWords(words: string): string {
+  return words.split(" ").map(capitalize).join(" ");
 }
 
 function cleanLabel(value: string | undefined): string | null {

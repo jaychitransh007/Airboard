@@ -54,15 +54,27 @@ export function createCircuitBreaker(options: { failureThreshold: number; cooldo
   // When the half-open trial began; a trial that never reports back expires
   // after one cooldown so the breaker cannot stay stuck.
   let trialStartedAt: number | null = null;
+  const waitMs = (now: number): number | null => {
+    if (openedAt === null) return null;
+    const remaining = openedAt + options.cooldownMs - now;
+    if (remaining > 0) return remaining;
+    if (trialStartedAt !== null && now - trialStartedAt < options.cooldownMs) return 1_000;
+    return null;
+  };
   return {
-    /** Null when a call may go ahead; otherwise how long until the next trial. */
+    /**
+     * Null when a call may go ahead; otherwise how long until the next trial.
+     * After the cooldown, null hands this caller the one trial, so ask only
+     * right before the call.
+     */
     retryAfterMs(now = Date.now()): number | null {
-      if (openedAt === null) return null;
-      const remaining = openedAt + options.cooldownMs - now;
-      if (remaining > 0) return remaining;
-      if (trialStartedAt !== null && now - trialStartedAt < options.cooldownMs) return 1_000;
-      trialStartedAt = now;
-      return null;
+      const wait = waitMs(now);
+      if (wait === null && openedAt !== null) trialStartedAt = now;
+      return wait;
+    },
+    /** The same answer without taking the trial, for a check ahead of the call. */
+    peekRetryAfterMs(now = Date.now()): number | null {
+      return waitMs(now);
     },
     /** The provider answered (even with a refusal): it is up. */
     recordSuccess() {
@@ -137,13 +149,13 @@ export function createRateLimiter(options: {
 
 /**
  * Shared-token check. No configured token → open (local development).
- * Browsers cannot set headers on WebSocket upgrades, so a `token` query
- * parameter is accepted as the WS equivalent of the Bearer header.
+ * The operator token is read only from the Authorization header, never from
+ * the URL: credentials travel in headers or JSON bodies. The WebSocket
+ * upgrades take short, purpose-scoped signed tickets in the URL instead.
  */
 export function apiTokenAllowed(
   request: {
     headers: Record<string, string | string[] | undefined>;
-    query?: unknown;
   },
   configuredToken: string | undefined,
 ): boolean {
@@ -151,11 +163,7 @@ export function apiTokenAllowed(
     return true;
   }
   const header = request.headers.authorization;
-  if (typeof header === "string" && secretsMatch(header, `Bearer ${configuredToken}`)) {
-    return true;
-  }
-  const query = request.query as Record<string, unknown> | undefined;
-  return typeof query?.token === "string" && secretsMatch(query.token, configuredToken);
+  return typeof header === "string" && secretsMatch(header, `Bearer ${configuredToken}`);
 }
 
 /** True only for an explicitly configured shared server token. */

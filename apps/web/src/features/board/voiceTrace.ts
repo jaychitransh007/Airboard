@@ -6,6 +6,8 @@ export const VOICE_TRACE_STAGES = [
   "stt_finalization",
   "stt_final",
   "routing",
+  "coalescer_flushed",
+  "turn_timing",
   "wake_classification",
   "parser_outcome",
   "semantic_request",

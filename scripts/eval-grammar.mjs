@@ -51,6 +51,18 @@ const SCENE_INTENT_CASES = [
   ["delete the API which talks to billing", null],
   ["make the database that handles orders red", null],
   ["create a mind map for the launch plan", null],
+  ["add two caches", null],
+  ["add three workers", null],
+  // A system word that is only mentioned is not the shape to draw.
+  ["make a browser tab for the docs", null],
+  ["add a worker thread", null],
+  ["put everything in the browser", null],
+  ["make sure we cache", null],
+  ["put API behind load balancer", null],
+  ["add login via mobile app", null],
+  ["add a queue per worker", null],
+  ["make requests skip cache", null],
+  ["add Redis, load balancer", null],
   // Plain undo and cancel stay with the intent parser, which runs them.
   ["undo", null],
   ["undo that", null],
@@ -58,6 +70,29 @@ const SCENE_INTENT_CASES = [
   ["never mind", null],
   // Clean commands apply.
   ["add a payments service", { type: "create", shapeKind: "service", label: "Payments Service" }],
+  // System words the shape catalog lacks: read for creating only.
+  ["add a cache", { type: "create", shapeKind: "horizontal-cylinder", label: "Cache", generatedLabel: true }],
+  ["add a load balancer", { type: "create", shapeKind: "hexagon", label: "Load Balancer", generatedLabel: true }],
+  ["add a browser", { type: "create", shapeKind: "frontend", label: "Browser", generatedLabel: true }],
+  ["add a mobile app", { type: "create", shapeKind: "mobile", label: "Mobile App", generatedLabel: true }],
+  ["add a bucket", { type: "create", shapeKind: "storage", label: "Bucket", generatedLabel: true }],
+  ["add a worker", { type: "create", shapeKind: "server", label: "Worker", generatedLabel: true }],
+  ["add a redis cache", { type: "create", shapeKind: "horizontal-cylinder", label: "Redis Cache" }],
+  ["add a cache called Orders", { type: "create", shapeKind: "horizontal-cylinder", label: "Orders" }],
+  ["add a cache next to the API", {
+    type: "create",
+    shapeKind: "horizontal-cylinder",
+    placement: { direction: "right", target: "visible_label", label: "API" },
+  }],
+  ["add a cache that is connected to the API", {
+    type: "create_connected",
+    shapeKind: "horizontal-cylinder",
+    label: "Cache",
+    to: { kind: "visible_label", label: "API" },
+  }],
+  ["change it to a cache", null],
+  ["make the API a cache", null],
+  ["delete the cache", { type: "delete", target: { kind: "visible_label", label: "cache" } }],
   ["put the database below the API", {
     type: "move_to",
     target: { kind: "visible_label", label: "database" },

@@ -6,6 +6,8 @@ export type BoardPreparation = {
   /** The account once its first load settles (null if it failed). */
   accountReady: () => Promise<{ trial: { status: string } | null } | null>;
   refreshAccount: () => Promise<void>;
+  /** A board was made: called before it loads, so a failed load reopens it instead of making another. */
+  onCreated?: (boardId: string) => void;
 };
 
 /**
@@ -16,20 +18,20 @@ export type BoardPreparation = {
  */
 export async function prepareDurableBoard<Board extends { id: string }>(
   boardId: string | undefined,
-  { api, accountReady, refreshAccount }: BoardPreparation,
-): Promise<{ board: Board; created: boolean }> {
+  { api, accountReady, refreshAccount, onCreated }: BoardPreparation,
+): Promise<Board> {
   const activation = startTrialIfEligible(api, accountReady, refreshAccount);
   if (boardId) {
     const [loaded] = await Promise.all([api<{ board: Board }>(`/boards/${boardId}`), activation]);
-    return { board: loaded.board, created: false };
+    return loaded.board;
   }
   await activation;
   const created = await api<{ board: Board }>("/boards", {
     method: "POST",
     body: JSON.stringify({ title: "Untitled Airboard" }),
   });
-  const loaded = await api<{ board: Board }>(`/boards/${created.board.id}`);
-  return { board: loaded.board, created: true };
+  onCreated?.(created.board.id);
+  return (await api<{ board: Board }>(`/boards/${created.board.id}`)).board;
 }
 
 async function startTrialIfEligible(

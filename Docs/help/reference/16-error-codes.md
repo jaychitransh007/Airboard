@@ -6,7 +6,7 @@ categoryLabel: Troubleshooting and reference
 order: 16
 status: reference
 audiences: ["everyone", "admins", "support"]
-lastVerified: 2026-11-12
+lastVerified: 2026-12-25
 sources: ["apps/web/src/platform/api.ts", "apps/web/src/features/product/boardPreparation.ts", "apps/api/src/auth.ts", "apps/api/src/transcription/routes.ts", "apps/api/src/semanticIntent/providerError.ts", "apps/api/src/semanticIntent/routes.ts", "apps/api/src/dailyUsage.ts", "apps/api/src/organizationPolicy.ts", "apps/api/src/boardAccess.ts", "apps/api/src/boardContentRoutes.ts"]
 ---
 
@@ -46,7 +46,7 @@ ID before retrying.
 | `TRANSCRIPTION_SESSION_LIMIT` | A voice stream reached its maximum length (30 minutes). | Nothing: Airo opens a new stream on its own. If nobody spoke for 20 minutes, voice pauses instead; hold an open palm, or click the board, to wake it. |
 | `TRANSCRIPTION_CAPACITY_REACHED` | Airboard's voice service is at capacity. | Airo retries on its own for up to about a minute. If it still can't connect, use typed commands and try again in a minute. |
 | `TRANSCRIPTION_PROFILE_LIMIT` | Your account already has Airo voice on in other tabs. | Close Airboard in another tab, then reload this board. Typed commands still work. |
-| `TRANSCRIPTION_RECONNECT_FAILED` | Airo's voice connection dropped and couldn't come back. | Check your network, then hold an open palm, or reload the board. Typed commands still work. |
+| `TRANSCRIPTION_RECONNECT_FAILED` | Airo's voice connection dropped and couldn't come back. | Check your network. Airboard keeps trying, or click the microphone button to try now. Typed commands still work. |
 | `DAILY_VOICE_LIMIT` | You've used today's Airo voice minutes. Each person has a daily allowance. | Use typed commands; voice comes back at midnight UTC. |
 | `DAILY_AIRO_LIMIT` | You've reached today's limit for Airo commands that need its language model. | Built-in commands still work; the limit resets at midnight UTC. |
 | `SERVICE_VOICE_LIMIT` | Airo voice has reached its daily limit for everyone in the pilot. | Use typed commands; voice comes back at midnight UTC. |

@@ -8,8 +8,28 @@ export type DeepgramFluxMessageTranslation = {
   connected: boolean;
   configured: boolean;
   finalDedupeKey?: string;
+  /** The versioned model behind the stream, as Connected names it. */
+  servedModel?: string;
   events: TranscriptionProviderEvent[];
 };
+
+type FluxVersionLock = Partial<
+  Pick<TranscriptionRuntimeConfig, "fluxVersion" | "fluxVersionedHosts">
+>;
+
+/**
+ * The model name to ask an address for. Only hosts known to accept versioned
+ * names get one: anywhere else an unknown name is refused with HTTP 400.
+ */
+export function deepgramFluxModelFor(
+  endpoint: string,
+  model: string,
+  config: FluxVersionLock,
+): string {
+  const { host, hostname } = new URL(endpoint);
+  const versioned = config.fluxVersionedHosts?.some((entry) => entry === hostname || entry === host);
+  return config.fluxVersion && versioned ? `${model}-${config.fluxVersion}` : model;
+}
 
 /** Builds the direct Flux V2 URL without exposing credentials in its query string. */
 export function buildDeepgramFluxUrl(
@@ -18,7 +38,8 @@ export function buildDeepgramFluxUrl(
   config: Pick<
     TranscriptionRuntimeConfig,
     "eotThreshold" | "eagerEotThreshold" | "eotTimeoutMs"
-  >,
+  > &
+    FluxVersionLock,
 ): string {
   const url = new URL(endpoint);
   if (url.protocol !== "wss:" && url.protocol !== "ws:") {
@@ -28,7 +49,7 @@ export function buildDeepgramFluxUrl(
     url.pathname = "/v2/listen";
   }
 
-  url.searchParams.set("model", options.model);
+  url.searchParams.set("model", deepgramFluxModelFor(endpoint, options.model, config));
   url.searchParams.set("encoding", "linear16");
   url.searchParams.set("sample_rate", String(options.sampleRate));
   url.searchParams.set("eot_threshold", String(config.eotThreshold));
@@ -96,9 +117,11 @@ export function translateDeepgramFluxMessage(input: string): DeepgramFluxMessage
   }
 
   if (message.type === "Connected") {
+    const servedModel = readServedModel(message.model_info);
     return {
       connected: true,
       configured: false,
+      ...(servedModel ? { servedModel } : {}),
       events: [
         {
           type: "status",
@@ -157,12 +180,18 @@ export function translateDeepgramFluxMessage(input: string): DeepgramFluxMessage
     typeof message.turn_index === "number" && Number.isFinite(message.turn_index)
       ? message.turn_index
       : undefined;
+  const lastWord = Array.isArray(message.words) ? (message.words.at(-1) as unknown) : undefined;
+  const lastWordEndMs = isRecord(lastWord) ? readSecondsAsMs(lastWord.end) : undefined;
+  const audioEndMs = readSecondsAsMs(message.audio_window_end);
   const common = {
     transcript,
     ...(turnIndex !== undefined ? { turnIndex } : {}),
     ...(confidence !== undefined ? { confidence } : {}),
     ...(providerEvent ? { providerEvent } : {}),
+    ...(lastWordEndMs !== undefined ? { lastWordEndMs } : {}),
+    ...(audioEndMs !== undefined ? { audioEndMs } : {}),
   };
+  const trigger = typeof message.trigger === "string" ? message.trigger.trim() : "";
   return {
     connected: false,
     configured: false,
@@ -171,7 +200,7 @@ export function translateDeepgramFluxMessage(input: string): DeepgramFluxMessage
       : {}),
     events: [
       providerEvent === "EndOfTurn"
-        ? { type: "final", ...common }
+        ? { type: "final", ...common, ...(trigger ? { trigger } : {}) }
         : { type: "partial", ...common },
     ],
   };
@@ -216,6 +245,19 @@ function readConfidence(message: Record<string, unknown>): number | undefined {
     return undefined;
   }
   return confidences.reduce((total, confidence) => total + confidence, 0) / confidences.length;
+}
+
+// Flux's reference types audio times as strings while its examples and real
+// streams use numbers.
+function readSecondsAsMs(value: unknown): number | undefined {
+  const seconds =
+    typeof value === "number" ? value : typeof value === "string" && value.trim() ? Number(value) : NaN;
+  return Number.isFinite(seconds) ? Math.round(seconds * 1_000) : undefined;
+}
+
+function readServedModel(modelInfo: unknown): string | undefined {
+  const first = Array.isArray(modelInfo) ? (modelInfo[0] as unknown) : undefined;
+  return isRecord(first) && typeof first.name === "string" && first.name ? first.name : undefined;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

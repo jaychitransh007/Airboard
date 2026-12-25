@@ -6,7 +6,7 @@ categoryLabel: Integrations
 order: 10
 status: shipped
 audiences: ["everyone"]
-lastVerified: 2026-11-11
+lastVerified: 2026-12-25
 sources: ["apps/web/src/features/board/AirboardPrototype.tsx", "apps/web/src/features/board/ShareDialog.tsx", "apps/web/src/features/board/screenUnderlay.ts", "apps/web/src/features/board/lightboardComposition.ts"]
 ---
 
@@ -110,11 +110,12 @@ Your board saves as you go.
 - **My camera is busy, or black in one of the tabs.** Turn off your Meet camera
   while you present; the audience sees you behind the board instead. If the
   browser asks, allow the camera for Airboard.
-- **Airo doesn't respond.** Switch to the Airboard tab and check the Airo
-  panel. If it says the camera and microphone are blocked, allow them for
-  this site in your browser's settings, then reload the board. If voice
-  paused, hold an open palm to wake it. You can always type the command
+- **Airo doesn't respond.** Switch to the Airboard tab and check the
+  microphone button at the top: it says whether Airo can hear you, and
+  clicking it fixes or explains the rest. You can always type the command
   instead.
+- **I muted myself in Meet, but Airo still hears me.** The two are separate.
+  Mute Airo with the microphone button at the top of the board.
 - **Someone can't join with the live link.** New people can join for 2 hours.
   If you chose **New link**, send the new one. If your workspace admin turned
   off external guests, only signed-in members of your workspace can join.
