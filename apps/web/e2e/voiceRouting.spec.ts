@@ -52,7 +52,7 @@ test("wake-word transcripts execute; meeting talk never does", async ({ page }) 
   // A wake-word command executes instantly — including disfluencies. The
   // panel shows the command; the typing box stays empty.
   await emit(page, "Hey, Airo. Uh, add a circle.");
-  await expect(page.getByTestId("copilot-transcript")).toContainText("Uh, add a circle.");
+  await expect(page.getByTestId("copilot-transcript")).toContainText("“Uh, add a circle”");
   await expect(page.getByTestId("intent-command-input")).toHaveValue("");
   await expect(page.locator(".intent-feedback")).toContainText("Applied:", {
     timeout: 15_000,

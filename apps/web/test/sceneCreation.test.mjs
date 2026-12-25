@@ -57,3 +57,30 @@ test("a hand-placed connector keeps its attached ends", () => {
   assert.equal(connector.end.binding?.elementId, "b");
   assert.deepEqual(connector.transform, { x: 200, y: 140, width: 300, height: 40, rotation: 0 });
 });
+
+test("a draft and the element that replaces it match when the caller chooses the id", () => {
+  const withoutTimes = ({ createdAt: _createdAt, updatedAt: _updatedAt, ...element }) => element;
+  for (const tool of [
+    "sticky",
+    "shape:advanced-database",
+    "connector:bent",
+    "text",
+    "section",
+    "table",
+    "stamp",
+    "insert:face-stamp",
+    "insert:code-block",
+    "insert:mind-map",
+  ]) {
+    const draft = createSceneElementForTool(tool, { ...options, id: "chosen" });
+    const final = createSceneElementForTool(tool, { ...options, id: "chosen" });
+    assert.equal(draft.id, "chosen", tool);
+    // Ids inside the element (table cells, text blocks) follow from it.
+    assert.deepEqual(withoutTimes(final), withoutTimes(draft), tool);
+    assert.notEqual(
+      createSceneElementForTool(tool, options).id,
+      createSceneElementForTool(tool, options).id,
+      `${tool}: without one, each element gets its own`,
+    );
+  }
+});

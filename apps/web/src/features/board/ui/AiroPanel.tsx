@@ -5,18 +5,17 @@ import type {
   CopilotActivityEntry,
   SpeechRecognitionStatus,
 } from "../engine/boardTypes";
+import type { MicrophoneStatus } from "../microphoneStatus";
 import { speechRecognitionLabel, truncateSpeechTranscript } from "./boardLabels";
 
 export type AiroPanelProps = {
   copilotOpen: boolean;
-  speechArmed: boolean;
+  microphone: MicrophoneStatus;
   cameraStatus: CameraStatus;
-  voiceDropped: boolean;
-  airoBlockedByBrowser: boolean;
-  airoNotAllowed: boolean;
+  /** How to unblock the camera, when the browser blocks it. */
+  cameraBlockedHelp: string | null;
   setCopilotVisibility: (visible: boolean) => void;
   speechHeardText: string;
-  voiceOffReason: string | null;
   speechRecognitionStatus: SpeechRecognitionStatus;
   copilotActivity: CopilotActivityEntry[];
   commandFeedback: string;
@@ -32,14 +31,11 @@ export type AiroPanelProps = {
 /** Airo's side panel (what it heard, activity, typed commands), or its show button when hidden. */
 export function AiroPanel({
   copilotOpen,
-  speechArmed,
+  microphone,
   cameraStatus,
-  voiceDropped,
-  airoBlockedByBrowser,
-  airoNotAllowed,
+  cameraBlockedHelp,
   setCopilotVisibility,
   speechHeardText,
-  voiceOffReason,
   speechRecognitionStatus,
   copilotActivity,
   commandFeedback,
@@ -63,18 +59,16 @@ export function AiroPanel({
           <span>
             <strong>Airo</strong>
             <small>
-              {speechArmed
+              {microphone.kind === "listening"
                 ? "Listening continuously"
-                : cameraStatus === "active"
-                  ? "Watching for your hands"
-                  : cameraStatus === "starting" || cameraStatus === "tracker_loading"
-                    ? "Starting voice and hands…"
-                    : voiceDropped
-                      ? "Voice paused"
-                      : airoBlockedByBrowser
-                      ? "Camera and microphone are blocked"
-                      : airoNotAllowed
-                        ? "Camera and microphone aren't allowed"
+                : microphone.kind !== "off"
+                  ? microphone.label
+                  : cameraStatus === "active"
+                    ? "Watching for your hands"
+                    : cameraStatus === "starting" || cameraStatus === "tracker_loading"
+                      ? "Starting hands…"
+                      : cameraBlockedHelp
+                        ? "Your camera is blocked"
                         : cameraStatus === "error" || cameraStatus === "tracker_error"
                           ? "The camera couldn't start"
                           : "Type a command below"}
@@ -99,21 +93,13 @@ export function AiroPanel({
             <p>
               {speechHeardText
                 ? `“${truncateSpeechTranscript(speechHeardText, 180)}”`
-                : speechArmed
+                : microphone.kind === "listening"
                   ? "Listening for your next command…"
-                  : voiceDropped
-                    ? "Airo's voice paused. Hold an open palm, or click the board, to wake it."
-                    : airoBlockedByBrowser
-                      ? "Allow the camera and microphone for this site in your browser's settings, then reload the board."
-                      : airoNotAllowed
-                        ? "Reload the board to be asked again, or allow the camera and microphone in your browser's site settings."
-                        : voiceOffReason
-                          ? `Airo's voice is off: ${voiceOffReason}`
-                          : cameraStatus === "error" || cameraStatus === "tracker_error"
-                            ? "Close other apps using the camera, then come back to this tab to try again."
-                            : cameraStatus === "active"
-                              ? "Hold an open palm for 0.4 seconds and speak."
-                              : "Type a command below."}
+                  : microphone.kind === "off" && (cameraStatus === "error" || cameraStatus === "tracker_error")
+                    ? "Close other apps using the camera. Airboard tries again by itself for about a minute, and whenever you come back to this tab."
+                    : microphone.kind === "off" && cameraBlockedHelp
+                      ? cameraBlockedHelp
+                      : microphone.detail}
             </p>
             <small className={`copilot-status ${speechRecognitionStatus}`}>
               {speechRecognitionLabel(speechRecognitionStatus)}

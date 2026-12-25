@@ -37,7 +37,8 @@ export type UndoAction =
       entries: { elementId: string; inversePatches: BoardElementPatchOperation[] }[];
     };
 
-export type UndoSource = "button" | "keyboard" | "voice" | "semantic";
+/** "toast" is the Undo on the notice that names the last change. */
+export type UndoSource = "button" | "keyboard" | "toast" | "voice" | "semantic";
 
 export function diagramCommandContext(boardSessionId: string) {
   return {

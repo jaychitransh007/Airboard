@@ -1175,6 +1175,36 @@ button:disabled {
   animation: none;
 }
 
+/* The command Airo is hearing, word by word, while it is being spoken. */
+.heard-speech-pill {
+  position: absolute;
+  z-index: 8;
+  bottom: 98px;
+  left: 50%;
+  max-width: min(560px, calc(100% - 48px));
+  padding: 8px 14px;
+  border-radius: 999px;
+  background: rgba(17, 24, 39, 0.86);
+  color: #f9fafb;
+  font-size: 13px;
+  font-weight: 600;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+/* Too many words to fit push the oldest ones out at the left. */
+.heard-words {
+  display: flex;
+  justify-content: flex-end;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.heard-words > span {
+  flex: none;
+}
+
 .object-gesture-pill {
   position: absolute;
   z-index: 8;
@@ -1601,6 +1631,13 @@ button:disabled {
   width: min(380px, calc(100% - 32px));
 }
 
+/* On a phone the card reaches the Airo button, which would cover its words. */
+@media (max-width: 700px) {
+  .onboarding-overlay {
+    z-index: 27;
+  }
+}
+
 .onboarding-card {
   display: grid;
   gap: 12px;
@@ -1649,6 +1686,11 @@ button:disabled {
 
 .onboarding-card .onboarding-aside {
   color: var(--muted);
+}
+
+.onboarding-card .onboarding-listening {
+  color: inherit;
+  font-size: 13px;
 }
 
 .onboarding-card button {
@@ -2368,7 +2410,11 @@ a { color: inherit; }
   font: inherit;
 }
 
-:is(.marketing-shell, .auth-shell, .auth-callback-shell, .app-shell) :is(input, select, textarea) {
+/* Form fields on product pages. The board's typing box and shape toolbar sit
+   inside .app-shell too, but draw their own fields: with these rules the words
+   typed to Airo were white on white, and colour buttons hung out of the
+   toolbar. */
+:is(.marketing-shell, .auth-shell, .auth-callback-shell, .app-shell) :is(input, select, textarea):where(:not(.canvas-copilot-composer *, .scene-context-toolbar *)) {
   width: 100%;
   min-height: 52px;
   padding: 0 16px;
@@ -2381,13 +2427,13 @@ a { color: inherit; }
   transition: border-color 160ms ease, box-shadow 160ms ease, background 160ms ease;
 }
 
-:is(.marketing-shell, .auth-shell, .auth-callback-shell, .app-shell) :is(input, select, textarea):focus {
+:is(.marketing-shell, .auth-shell, .auth-callback-shell, .app-shell) :is(input, select, textarea):where(:not(.canvas-copilot-composer *, .scene-context-toolbar *)):focus {
   border-color: rgba(118, 87, 235, 0.72);
   background: #fff;
   box-shadow: 0 0 0 4px rgba(118, 87, 235, 0.12), 0 8px 22px rgba(63, 42, 98, 0.08);
 }
 
-:is(.marketing-shell, .auth-shell, .app-shell) select {
+:is(.marketing-shell, .auth-shell, .app-shell) select:where(:not(.canvas-copilot-composer *, .scene-context-toolbar *)) {
   appearance: none;
   padding-right: 42px;
   background-image: linear-gradient(45deg, transparent 50%, #7657eb 50%), linear-gradient(135deg, #7657eb 50%, transparent 50%);
@@ -2407,7 +2453,7 @@ a { color: inherit; }
   transform: translateY(-2px);
 }
 
-:is(.marketing-shell, .auth-shell, .auth-callback-shell, .app-shell) :is(.button, button, input, select, textarea):focus-visible {
+:is(.marketing-shell, .auth-shell, .auth-callback-shell, .app-shell) :is(.button, button, input, select, textarea):where(:not(.canvas-copilot-composer textarea)):focus-visible {
   outline: 3px solid var(--focus-ring);
   outline-offset: 3px;
 }
@@ -2792,6 +2838,7 @@ a { color: inherit; }
 }
 
 .airboards-first-run p { max-width: 520px; margin: 12px 0 28px; color: var(--air-muted); font-size: 16px; line-height: 1.6; }
+.airboards-first-run .airboards-first-run-listening { margin: 22px 0 0; font-size: 14px; }
 .app-shell .airboards-first-run .create-airboard-button { min-height: 58px; padding: 0 34px; border-radius: 18px; font-size: 17px; }
 
 /* Settings: account pages, then the workspace's. */
@@ -3724,6 +3771,41 @@ a { color: inherit; }
   font-weight: 680;
 }
 
+/* The microphone: a plain pill while Airo listens, amber when it can't hear. */
+.canvas-toolbar .toolbar-microphone-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 13px 0 11px;
+  border-color: transparent;
+  background: #fdf0d5;
+  color: #7a4100;
+  white-space: nowrap;
+}
+
+.canvas-toolbar .toolbar-microphone-button.listening {
+  background: #e4f5ee;
+  color: #0b6249;
+}
+
+.canvas-toolbar .toolbar-microphone-button:is(.starting, .off) {
+  background: #f1eff5;
+  color: #56506a;
+}
+
+.canvas-toolbar .toolbar-microphone-button:hover {
+  border-color: currentColor;
+}
+
+.toolbar-microphone-button svg {
+  flex: none;
+}
+
+/* Sound is reaching Airo. */
+.toolbar-microphone-button.listening[data-hearing] {
+  box-shadow: 0 0 0 3px rgba(11, 98, 73, 0.28);
+}
+
 .toolbar-icon-button:hover,
 .toolbar-icon-button.active {
   border-color: rgba(118, 87, 235, 0.16);
@@ -3805,6 +3887,12 @@ a { color: inherit; }
   position: relative;
   display: block;
   overflow: hidden;
+}
+
+/* The text for screen readers follows the board. Left there, it makes the
+   workspace a few pixels too tall, and the board can scroll out of place. */
+.canvas-workspace .board-area > .sr-only {
+  top: 0;
 }
 
 .canvas-workspace .board-area {
@@ -4785,6 +4873,17 @@ a { color: inherit; }
 
   .canvas-toolbar .toolbar-share-button {
     padding: 0 13px;
+  }
+
+  /* The icon and its colour say it here; the words stay in its name. */
+  .canvas-toolbar .toolbar-microphone-button {
+    width: 38px;
+    justify-content: center;
+    padding: 0;
+  }
+
+  .toolbar-microphone-button > span {
+    display: none;
   }
 
   .canvas-topbar-identity {
@@ -6182,6 +6281,10 @@ a { color: inherit; }
 
 .airo-notice.question > span:first-child {
   background: #2563eb;
+}
+
+.airo-notice.info > span:first-child {
+  background: #0f766e;
 }
 
 .canvas-workspace .airo-notice {

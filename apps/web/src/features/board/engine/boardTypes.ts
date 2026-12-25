@@ -80,6 +80,10 @@ export type IntentPreparationOutcome = {
   preparedText: string;
   source: "deterministic" | "semantic";
   stepCount: number;
+  /** Refused for a reason that rephrasing can't fix; the status line already says what to do. */
+  saysWhatToDo?: boolean;
+  /** The AI took it as a board request it can't carry out, and the message is a fixed one that quotes nothing. */
+  forTheBoard?: boolean;
 };
 
 export type SceneIntentExecutionResult =
@@ -99,6 +103,10 @@ export type VoiceCommandTraceContext = {
   turnIndex?: number | undefined;
   /** Pointing captured when the command was routed, not when it runs. */
   reference?: VoiceReference | undefined;
+  /** See VoiceDecisionMetadata. */
+  draftKey?: string | undefined;
+  lastWordEndedAt?: number | undefined;
+  trigger?: string | undefined;
 };
 
 export type SpeechEngine = "loading" | "realtime" | "unavailable";
@@ -154,6 +162,8 @@ export type SemanticExecutionSnapshot = {
   canvasHeight: number;
   /** Board coordinates of the visible window's top-left corner. */
   viewOrigin: { x: number; y: number };
+  /** Names what the plan creates, so that it takes over from its draft. */
+  newId?: (() => string) | undefined;
 };
 
 export type PendingSemanticClarification = {
@@ -246,6 +256,18 @@ export const CAMERA_PROMPT_HINT =
  */
 export const VOICE_QUIET_PAUSE_MS = 20 * 60_000;
 
+/** Starting voice reads the API's voice settings again when they are older than this. */
+export const VOICE_CONFIG_MAX_AGE_MS = 60_000;
+
+/** How long the camera's start waits to learn which thread tracks hands. */
+export const HAND_TRACKING_SWITCH_WAIT_MS = 1_000;
+
+/** How long the hand confidence slider rests before the camera restarts with its value. */
+export const HAND_CONFIDENCE_SETTLE_MS = 300;
+
+/** AI calls that may start for one sentence before it is over. */
+export const MAX_PLANS_WHILE_SPEAKING = 2;
+
 export type SpeechPointing = { at: number; point: { x: number; y: number } | null; targetId: string | null };
 
 /** What the hand pointed at for one voice command: at speech start, then now. */
@@ -276,6 +298,11 @@ export type VoiceDecisionMetadata = {
   model?: string | undefined;
   confidence?: number | undefined;
   turnIndex?: number | undefined;
+  /** The command's draft in live drawing. */
+  draftKey?: string | undefined;
+  /** When its last word was spoken, and why the speech service ended the turn. */
+  lastWordEndedAt?: number | undefined;
+  trigger?: string | undefined;
 };
 
 export const CATALOG_DROP_EXIT_PX = 12;
@@ -294,6 +321,12 @@ export const UNDO_TOAST_VISIBLE_MS = 6_000;
 export const MAX_PLAN_BOARD_CHANGES = 150;
 
 export const AIRO_NOTICE_VISIBLE_MS = 6_000;
+/** Longer messages stay up long enough to read. */
+export const AIRO_NOTICE_MS_PER_CHARACTER = 65;
+/** "Start with its name" is a reminder, not a refrain. */
+export const WAKE_WORD_HINT_EVERY_MS = 2 * 60_000;
+/** After this many on one visit, whoever is talking knows. */
+export const WAKE_WORD_HINTS_PER_VISIT = 3;
 
 /** Matches the router's answer window: after it, a reply needs "Airo" again. */
 export const AIRO_QUESTION_VISIBLE_MS = 12_000;

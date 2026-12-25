@@ -13,6 +13,7 @@ import {
   boardContentChanged,
   buildSemanticIntentContext,
   describeSemanticPlan,
+  groundSemanticPlan,
   resolveIntentOperation,
   resolveSemanticPlanAction,
 } from "../src/features/board/intentPipeline.ts";
@@ -646,4 +647,103 @@ test("grounds recolor into restyle commands and select_all into pure selection",
     groundingContext(createInitialBoardState(BOARD_ID)),
   );
   assert.ok("error" in empty, "empty board fails closed");
+});
+
+const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-/u;
+
+/** The same context each time, with ids that count up from draft-1. */
+function countingContext(boardState, overrides = {}) {
+  let count = 0;
+  return { ...groundingContext(boardState), ...overrides, newId: () => `draft-${++count}` };
+}
+
+const chosenIdsBoard = () => seededBoard([
+  node("user", "User", 100, { nodeType: "user" }),
+  node("api", "API", 400, { nodeType: "api" }),
+]);
+
+test("a typed command run twice with the caller's ids adds the same objects", () => {
+  const board = chosenIdsBoard();
+  const reference = (label) => ({ kind: "named", label, normalizedLabel: label.toLowerCase() });
+  const selected = { selectionIds: ["user", "api"], primarySelectionId: "api" };
+  for (const [operation, overrides, ids] of [
+    [
+      { kind: "create_node", nodeType: "service", count: 2, placement: { direction: "here", relativeTo: { kind: "pointer" } } },
+      {},
+      ["draft-1", "draft-2"],
+    ],
+    [{ kind: "connect", from: reference("User"), to: reference("API") }, {}, ["draft-1"]],
+    [{ kind: "duplicate_selection" }, selected, ["draft-1", "draft-2"]],
+  ]) {
+    const first = resolveIntentOperation(operation, countingContext(board, overrides));
+    assert.ok(!("error" in first), JSON.stringify(first));
+    assert.deepEqual(resolveIntentOperation(operation, countingContext(board, overrides)), first, operation.kind);
+    assert.deepEqual([...new Set(JSON.stringify(first.commands).match(/draft-\d+/gu))], ids, operation.kind);
+
+    // Without a caller's ids each run makes its own.
+    const own = () => resolveIntentOperation(operation, { ...groundingContext(board), ...overrides }).commands;
+    assert.match(JSON.stringify(own()), UUID, operation.kind);
+    assert.notDeepEqual(own(), own(), operation.kind);
+  }
+});
+
+test("a plan grounded twice with the caller's ids leaves the same board", () => {
+  const named = (label) => ({ kind: "visible_label", label, occurrence: null });
+  const plans = {
+    create: [
+      { type: "create", nodeType: "service", label: "Billing", handle: "billing", placement: { kind: "auto" } },
+    ],
+    connect: [{ type: "connect", from: named("User"), to: named("API"), label: null }],
+    "connect, creating a missing node": [
+      { type: "connect", from: named("API"), to: named("Orders Cache"), label: "reads" },
+    ],
+    "connect, creating both missing nodes": [
+      { type: "connect", from: named("Browser"), to: named("CDN"), label: null },
+    ],
+    "branch, creating the missing outcomes": [
+      {
+        type: "branch",
+        from: named("API"),
+        branches: [{ to: named("Approved"), label: "yes" }, { to: named("Rejected"), label: "no" }],
+      },
+    ],
+    "label a missing arrow": [
+      {
+        type: "label_connection",
+        connection: { kind: "connection", from: named("User"), to: named("API"), label: null, occurrence: null },
+        label: "login",
+      },
+    ],
+    duplicate: [
+      { type: "duplicate", targets: [named("User"), named("API")], placement: { kind: "auto" } },
+    ],
+    group: [{ type: "group", targets: [named("User"), named("API")], label: "Front End", handle: "front" }],
+  };
+  plans["all of them"] = Object.values(plans).flat();
+
+  const board = chosenIdsBoard();
+  const commandContext = { ...SEED_CONTEXT, createdAt: "2026-12-25T10:00:00.000Z" };
+  const ground = (actions, context) => groundSemanticPlan({
+    actions,
+    context: { ...context, pointerAvailable: false },
+    applyCommand: (state, command) => applyDiagramCommand(state, command, commandContext),
+  });
+  for (const [name, actions] of Object.entries(plans)) {
+    const first = ground(actions, countingContext(board));
+    const second = ground(actions, countingContext(board));
+    assert.equal(first.status, "grounded", `${name}: ${JSON.stringify(first)}`);
+    assert.deepEqual(first.skipped, [], name);
+    assert.deepEqual(second.commands, first.commands, name);
+    assert.deepEqual(second.previewState.elements, first.previewState.elements, name);
+    assert.deepEqual(second.selectionIds, first.selectionIds, name);
+    assert.doesNotMatch(JSON.stringify(first.commands), UUID, `${name}: an id the caller didn't choose`);
+    assert.doesNotMatch(JSON.stringify(first.previewState.elements), UUID, `${name}: an id the caller didn't choose`);
+
+    // Without a caller's ids each run makes its own.
+    assert.notDeepEqual(
+      ground(actions, groundingContext(board)).commands,
+      ground(actions, groundingContext(board)).commands,
+      name,
+    );
+  }
 });

@@ -1,10 +1,10 @@
 import { isCompoundBoardCommand, parseBoardSceneIntent, type BoardState } from "@airboard/core";
-import { parseDesiredGraphCorrection } from "./desiredGraphCorrection";
-import { resolveExistingBoardFanIn } from "./existingBoardFanIn";
-import { parseIntentCanvasCommand, type IntentCanvasParseResult } from "./intentCanvasParser";
-import { buildSemanticIntentContext } from "./intentPipeline";
-import { buildSceneFanInContext } from "./scene/sceneTargets";
-import { shouldUseSemanticIntentFallback, type SemanticIntentParserIssue } from "./semanticIntent";
+import { parseDesiredGraphCorrection } from "./desiredGraphCorrection.ts";
+import { resolveExistingBoardFanIn } from "./existingBoardFanIn.ts";
+import { parseIntentCanvasCommand, type IntentCanvasParseResult } from "./intentCanvasParser.ts";
+import { buildSemanticIntentContext } from "./intentPipeline.ts";
+import { buildSceneFanInContext } from "./scene/sceneTargets.ts";
+import { shouldUseSemanticIntentFallback, type SemanticIntentParserIssue } from "./semanticIntent.ts";
 
 /** "hide the canvas" / "show the diagram": the board's visibility switch. */
 export function parseDiagramVisibilityIntent(text: string): "hide" | "show" | null {

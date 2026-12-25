@@ -30,6 +30,8 @@ const RUNTIME_SOURCE_ROOTS = [
 function cameraInferenceSites(sources) {
   const corpus = sources.join("\n");
   return {
+    // The page starts hand tracking in one place.
+    trackerStart: count(corpus, /(?<!function )\bcreateHandTracker\(/gu),
     trackerCreate: count(corpus, /MediaPipeHandTracker\.create\(/gu),
     landmarkerCreate: count(corpus, /HandLandmarker\.createFromOptions\(/gu),
     // detectForVideo, recognizeForVideo, segmentForVideo: any MediaPipe
@@ -89,7 +91,10 @@ test("runtime sources open exactly one camera inference stream", async () => {
     await Promise.all(RUNTIME_SOURCE_ROOTS.map((path) => readSourceTree(new URL(path, repositoryRoot))))
   ).flat();
   assert.ok(sources.length > 50, "the runtime source trees were read");
+  // The worker and the main thread mode share the one create (createHandDetector).
+  // handTrackerClient.test.mjs proves that the two never run together.
   assert.deepEqual(cameraInferenceSites(sources), {
+    trackerStart: 1,
     trackerCreate: 1,
     landmarkerCreate: 1,
     videoInference: 1,
@@ -98,19 +103,23 @@ test("runtime sources open exactly one camera inference stream", async () => {
 
 test("inference-site counting catches a second stream (negative control)", () => {
   const one = [
+    "export async function createHandTracker(options) {} await createHandTracker({}, callbacks);",
     "const t = await MediaPipeHandTracker.create({});",
     "const h = await HandLandmarker.createFromOptions(v, {}); h.detectForVideo(video, 1);",
   ];
   assert.deepEqual(cameraInferenceSites(one), {
+    trackerStart: 1,
     trackerCreate: 1,
     landmarkerCreate: 1,
     videoInference: 1,
   });
   const two = [
     ...one,
+    "const other = await createHandTracker({}, callbacks);",
     "const g = await HandLandmarker.createFromOptions(v, {}); g.recognizeForVideo(video, 1);",
   ];
   assert.deepEqual(cameraInferenceSites(two), {
+    trackerStart: 2,
     trackerCreate: 1,
     landmarkerCreate: 2,
     videoInference: 2,

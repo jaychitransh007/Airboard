@@ -42,8 +42,6 @@ export type BoardSettingsDrawerProps = {
   recordingNotice: string | null;
   confidenceThreshold: number;
   setConfidenceThreshold: Dispatch<SetStateAction<number>>;
-  pendingCameraConfidenceRestartRef: RefObject<boolean>;
-  stopCamera: () => void;
   autoSnapConnectors: boolean;
   setAutoSnapConnectors: Dispatch<SetStateAction<boolean>>;
 };
@@ -77,8 +75,6 @@ export function BoardSettingsDrawer({
   recordingNotice,
   confidenceThreshold,
   setConfidenceThreshold,
-  pendingCameraConfidenceRestartRef,
-  stopCamera,
   autoSnapConnectors,
   setAutoSnapConnectors,
 }: BoardSettingsDrawerProps) {
@@ -397,14 +393,7 @@ export function BoardSettingsDrawer({
               max="0.95"
               step="0.01"
               value={confidenceThreshold}
-              onChange={(event) => {
-                const nextConfidence = Number(event.target.value);
-                setConfidenceThreshold(nextConfidence);
-                if (cameraStatus === "active") {
-                  pendingCameraConfidenceRestartRef.current = true;
-                  stopCamera();
-                }
-              }}
+              onChange={(event) => setConfidenceThreshold(Number(event.target.value))}
             />
           </div>
           <p className="hint">

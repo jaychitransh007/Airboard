@@ -1,9 +1,9 @@
 /**
  * Camera and hand-tracker auto-recovery (gap 12 of the hands-free audit).
  *
- * When hand tracking errors, or the camera track ends (unplugged, another app
- * takes it, the OS revokes it), the board restarts the camera and tracker on
- * its own with backoff. Permission refusals are final: retrying would only
+ * When hand tracking errors, the camera can't start (another app is using it),
+ * or its track ends (unplugged, another app takes it, the OS revokes it), the
+ * board starts the camera and tracker again on its own with backoff. Permission refusals are final: retrying would only
  * re-prompt or fail the same way.
  */
 
@@ -22,12 +22,17 @@ export function cameraRecoveryDelayMs(attempt: number): number {
   return Math.min(MAX_DELAY_MS, BASE_DELAY_MS * 2 ** safe);
 }
 
-/** True when a start failure is worth retrying automatically. */
-export function shouldRetryCameraStart(error: unknown): boolean {
+/**
+ * True when a start failure is worth retrying automatically. `firstTry` is for
+ * a camera that has not run on this board yet.
+ */
+export function shouldRetryCameraStart(error: unknown, firstTry = false): boolean {
   const name =
     typeof error === "object" && error !== null && "name" in error
       ? String((error as { name?: unknown }).name)
       : "";
   // NotAllowed/Security: the person or the browser refused; never re-prompt.
-  return name !== "NotAllowedError" && name !== "SecurityError";
+  if (name === "NotAllowedError" || name === "SecurityError") return false;
+  // There is no camera to wait for. The board tries again when one is plugged in.
+  return !(firstTry && name === "NotFoundError");
 }

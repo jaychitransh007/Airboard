@@ -18,13 +18,8 @@ import {
   type BoardElementPatchOperation,
   type BoardEvent,
   type BoardSceneElement,
-  type BoardSceneIntent,
-  type SceneIntentTarget,
   type BoardState,
-  type SceneIntentPlacementDirection,
-  type CodeLanguage,
   type CursorState,
-  type DiagramCommand,
   type SemanticPlan,
   type StrokePoint,
 } from "@airboard/core";
@@ -34,7 +29,6 @@ import {
   boardContentChanged,
   buildSemanticIntentContext,
   describeSemanticPlan,
-  resolveIntentOperation,
   groundSemanticPlan,
 } from "./intentPipeline";
 import { commitCommandTurn, diagramRedoEvents } from "./commandTurnCoordinator";
@@ -104,6 +98,9 @@ import {
 } from "./sceneContextToolbarHelpers";
 import { SceneTextEditor } from "./SceneTextEditor";
 import { AiroPanel } from "./ui/AiroPanel";
+import { commandForHeardSpeech, type LiveDraftEnv } from "./liveDraft/liveDraftReader.ts";
+import { LiveDrawing, type DraftCommit } from "./liveDraft/liveDrawing.ts";
+import { liveDrawingEnabled } from "./liveDraft/liveDrawingSwitch.ts";
 import { BoardNotices } from "./ui/BoardNotices";
 import { BoardSettingsDrawer } from "./ui/BoardSettingsDrawer";
 import { BoardTopBar } from "./ui/BoardTopBar";
@@ -113,7 +110,6 @@ import { ShareDialog, type BoardShareAccess, type LiveLinkControls } from "./Sha
 import { forgetLiveSession, liveBoardLink, liveStartFailure, rememberedLiveSession, rememberLiveSession, type LiveStartFailure } from "./shareLinks";
 import { ScenePlaybackOverlay } from "./ScenePlaybackOverlay";
 import {
-  ALL_SHAPES,
   CREATION_DRAG_MIME,
   creationToolForPlacementTool,
   creationToolLabel,
@@ -122,11 +118,7 @@ import {
   type CreationToolId,
   type LegacyPlacementTool,
 } from "./creationToolCatalog";
-import {
-  centeredTransform,
-  createSceneElementForTool,
-  type SceneCreationOptions,
-} from "./sceneCreation.ts";
+import { centeredTransform } from "./sceneCreation.ts";
 import {
   linkPreviewFields,
   loadBoardAssetObjectUrl,
@@ -156,9 +148,11 @@ import {
   VoiceCommandCoalescer,
   VoiceCommandRouter,
   coalescerInterimText,
+  soundsMeantForAiro,
   type VoiceCoalescerFlushInfo,
   type VoiceGateMode,
   type VoiceRouteDecision,
+  wordsToShow,
 } from "./voiceCommandRouter";
 import { isCompleteLocalEditCommand } from "./immediateVoiceCommands";
 import {
@@ -203,17 +197,19 @@ import {
   sceneElementsForRender,
 } from "@airboard/drawing-engine";
 import {
+  createHandTracker,
   defaultGestureConfig,
   defaultVirtualSurfaceFrictionConfig,
   estimatePalmPresentation,
   frictionPresets,
   GesturePipeline,
   HybridGestureController,
-  MediaPipeHandTracker,
   type DetectedHand,
   type FrictionPreset,
   type GestureConfig,
   type GestureResult,
+  type HandTracker,
+  type HandTrackerCallbacks,
   type HybridGestureControllerOutput,
   type MarkerInputMode,
   type VirtualSurfaceFrictionConfig,
@@ -269,10 +265,24 @@ import {
   airoStartPlan,
   queryMediaPermission,
   requestMediaAccess,
+  watchMediaPermissions,
   type MediaPermissionState,
 } from "./mediaPermissionPreference";
+import { blockedMediaHelp } from "./mediaPermissionHelp";
+import { microphoneCommand, useMicrophoneMute } from "./microphoneMute";
+import {
+  INPUT_MUTED_MESSAGE,
+  NOT_STARTED_MESSAGE,
+  NO_MICROPHONE_MESSAGE,
+  microphoneStatus,
+  voiceFaultMessage,
+  type MicrophoneStatus,
+  type VoiceEnd,
+  type VoiceLink,
+} from "./microphoneStatus";
 import {
   AIRBOARD_API_URL,
+  AIRO_NOTICE_MS_PER_CHARACTER,
   AIRO_NOTICE_VISIBLE_MS,
   AIRO_QUESTION_VISIBLE_MS,
   BOARD_SESSION_ID,
@@ -294,7 +304,13 @@ import {
   PARTICIPANT_ID,
   SPEECH_POINTING_MAX_AGE_MS,
   UNDO_TOAST_VISIBLE_MS,
+  MAX_PLANS_WHILE_SPEAKING,
+  HAND_CONFIDENCE_SETTLE_MS,
+  HAND_TRACKING_SWITCH_WAIT_MS,
+  VOICE_CONFIG_MAX_AGE_MS,
   VOICE_QUIET_PAUSE_MS,
+  WAKE_WORD_HINT_EVERY_MS,
+  WAKE_WORD_HINTS_PER_VISIT,
   type ActiveSpeechSession,
   type CameraStatus,
   type CopilotActivityEntry,
@@ -307,7 +323,6 @@ import {
   type PrepareIntentCommandResult,
   type RawLandmarkFrameOutcome,
   type RawLandmarkFrameRequest,
-  type SceneIntentExecutionResult,
   type SceneMoveSnapshot,
   type ScreenUnderlayStatus,
   type SemanticExecutionSnapshot,
@@ -345,39 +360,29 @@ import {
   copilotStartsOpen,
 } from "./ui/copilotPanel";
 import {
-  OPEN_SPOT_KINDS,
   boundsBetween,
   buildSceneMovePreview,
   connectorAnchorPoint,
   drawingElementIntersectsCircle,
   elementCenter,
   isInlineTextEditable,
-  layoutSceneElements,
   mindMapDirectionOffset,
-  openSceneTransform,
-  sceneElementFitsInside,
   sceneElementUnionBounds,
-  sceneIntentPlacementPoint,
   sceneSectionMembers,
   sceneTextEditorBounds,
   strokePointBounds,
-  tableCellIdAtPoint,
 } from "./scene/sceneGeometry";
 import {
   appendSectionContainmentChanges,
-  buildUniformSceneMoveChanges,
   connectorGeometryPatches,
-  sceneElementColorPatches,
   sceneElementMovePatches,
-  sceneElementRenamePatches,
 } from "./scene/sceneIntentPatches";
+import { planParsedIntent } from "./parsedIntentPlan";
+import { executeSceneIntent, resolveSceneFanIn, type SceneIntentHost } from "./scene/sceneIntentExecutor";
+import { createSceneMutations } from "./scene/sceneMutations";
 import {
-  buildSceneFanInContext,
-  resolveContextualSceneTarget,
-  resolveSceneIntentTargetIds,
   sceneElementLockedForMutation,
   sceneElementReferenceLabel,
-  uniqueGeneratedSceneLabel,
 } from "./scene/sceneTargets";
 
 /** Trace label for how a command reached Airo. */
@@ -392,6 +397,9 @@ function voiceTraceChannel(decision: VoiceRouteDecision | undefined): string {
 function configRetryDelayMs(attempt: number): number {
   return Math.min(60_000, 1_000 * 2 ** Math.min(attempt, 6));
 }
+
+/** The board says once per visit that the browser blocks the microphone; the button keeps saying it. */
+let blockedMicrophoneTold = false;
 
 export function AirboardPrototype({
   initialBoardSessionId,
@@ -555,27 +563,51 @@ export function AirboardPrototype({
   const screenUnderlayStreamRef = useRef<MediaStream | null>(null);
   const screenUnderlayStartInProgressRef = useRef(false);
   const intentCommandInputRef = useRef<HTMLTextAreaElement | null>(null);
-  const trackerRef = useRef<MediaPipeHandTracker | null>(null);
-  // Synchronous guard against a double-start race (state updates lag within a tick).
-  const cameraStartInProgressRef = useRef(false);
-  const pendingCameraConfidenceRestartRef = useRef(false);
-  // Flipped on unmount so an in-flight startCamera can release what it acquires.
+  const trackerRef = useRef<HandTracker | null>(null);
+  /** What the running tracker reports to; replaced on every render. */
+  const handTrackerCallbacksRef = useRef<HandTrackerCallbacks | null>(null);
+  /** Hand tracking that is still loading. A restarted camera takes it over, so there is never a second one. */
+  const trackerLoadRef = useRef<Promise<HandTracker> | null>(null);
+  /** The confidence the running or loading tracker was opened with; it can't change later. */
+  const trackerConfidenceRef = useRef<number | null>(null);
+  /**
+   * The camera start in flight. Stopping the camera or leaving the board clears
+   * it; that start then gives back what it still receives and changes nothing.
+   */
+  const cameraStartRef = useRef<symbol | null>(null);
+  // Flipped on unmount so an in-flight screen share can release what it acquires.
   const cameraMountedRef = useRef(true);
   // The latest sign-in token, so a voice reconnect after a token refresh
   // still gets a ticket.
   const latestAccessTokenRef = useRef<string | undefined>(effectiveAccessToken);
-  // Voice ended on its own in a way trying again can fix (it paused after a
-  // quiet stretch, or gave up reconnecting), so an open palm or the Airo
-  // power button brings it back. The ref serves callbacks; the state, labels.
-  const voiceDroppedRef = useRef(false);
-  const [voiceDropped, setVoiceDropped] = useState(false);
-  const markVoiceDropped = useCallback((dropped: boolean) => {
-    voiceDroppedRef.current = dropped;
-    setVoiceDropped(dropped);
+  // Voice ended on its own, until it runs again; `wakeable` when using the
+  // board brings it back. The ref serves callbacks; the state, labels.
+  const voiceEndRef = useRef<VoiceEnd | null>(null);
+  const [voiceEnd, setVoiceEndState] = useState<VoiceEnd | null>(null);
+  const setVoiceEnd = useCallback((end: VoiceEnd | null) => {
+    voiceEndRef.current = end;
+    setVoiceEndState(end);
   }, []);
   const startVoiceCommandRef = useRef<(() => void) | null>(null);
-  // Read by callbacks defined before the values they need.
-  const voiceOffReasonRef = useRef("");
+  const setMicrophoneMutedRef = useRef<((muted: boolean) => void) | null>(null);
+  // Read by callbacks defined before the values it is made of.
+  const microphoneRef = useRef<MicrophoneStatus | null>(null);
+  const microphoneButtonRef = useRef<HTMLButtonElement | null>(null);
+  /** When voice last came back because the board was used, so that same click doesn't mute it. */
+  const voiceWokenAtRef = useRef(-Infinity);
+  /** The voice fault already explained on the board; retries don't repeat it. */
+  const voiceFaultToldRef = useRef(false);
+  const voiceRetriesRef = useRef(0);
+  /** Voice belongs on this board, but its settings from the API haven't come through. */
+  const voiceAwaitsServiceRef = useRef(false);
+  const wakeWordHintsRef = useRef({ at: -Infinity, shown: 0 });
+  const inputMuteToldRef = useRef(false);
+  const onMutedElsewhereRef = useRef<(muted: boolean) => void>(() => undefined);
+  const {
+    muted: microphoneMuted,
+    isMuted: isMicrophoneMuted,
+    setMuted: setMicrophoneMuted,
+  } = useMicrophoneMute((muted) => onMutedElsewhereRef.current(muted));
   // False while another Airboard tab is the one in use: only one tab listens.
   const voiceOwnerRef = useRef(true);
   // What the board started on opening, so a failed camera can be retried.
@@ -622,8 +654,17 @@ export function AirboardPrototype({
     semanticSpeculationRef.current = new SemanticSpeculation<SemanticIntentResolution>();
   }
   const speculateHeldVoiceCommandRef = useRef<(() => void) | null>(null);
-  /** The provider turn of the latest final transcript (see onInterim). */
-  const lastFinalTurnIndexRef = useRef<number | undefined>(undefined);
+  const planSpokenSentenceRef = useRef<() => void>(() => undefined);
+  /** The turn of the latest final transcript (see noteVoiceInterim). */
+  const lastFinalTurnRef = useRef<string | undefined>(undefined);
+  /** Finals heard so far; names a turn the speech service did not number. */
+  const finalsHeardRef = useRef(0);
+  const voiceSessionNumberRef = useRef(0);
+  /** The AI calls started while a sentence was still being spoken. */
+  const plannedAheadRef = useRef<{ voiceTurnId: string; commands: string[] }>({
+    voiceTurnId: "",
+    commands: [],
+  });
   const semanticIntentConfigRef = useRef<SemanticIntentConfig | null>(null);
   const semanticIntentRequestIdRef = useRef(0);
   const pendingSemanticClarificationRef =
@@ -638,7 +679,7 @@ export function AirboardPrototype({
   // constructed once and stable across renders.
   const voiceRouterRef = useRef<VoiceCommandRouter | null>(null);
   if (voiceRouterRef.current === null) {
-    voiceRouterRef.current = new VoiceCommandRouter();
+    voiceRouterRef.current = new VoiceCommandRouter({ liveDrawing: () => liveDrawingOnRef.current });
   }
   const voiceRouter = voiceRouterRef.current;
   const runVoiceDecisionRef = useRef<
@@ -649,6 +690,26 @@ export function AirboardPrototype({
       ) => void)
     | null
   >(null);
+  // Live drawing (liveDraft/liveDrawing.ts) shows a command while it is being
+  // spoken. Its drafts are only ever on screen, never in boardRef.
+  const liveDrawingOnRef = useRef(false);
+  const liveDrawingRef = useRef<LiveDrawing | null>(null);
+  const liveDraftEnvRef = useRef<(() => LiveDraftEnv) | null>(null);
+  const liveFrameRef = useRef<number | null>(null);
+  const renderRef = useRef<() => void>(() => undefined);
+  /**
+   * What the command that is running reuses from its draft. Set only while the
+   * preparer's synchronous part runs, so nothing else on the board picks it up.
+   */
+  const commandDraftRef = useRef<(DraftCommit & { newId: () => string }) | null>(null);
+  const paintedWithoutDraftsRef = useRef(false);
+  const newElementId = useCallback(
+    () => commandDraftRef.current?.newId() ?? crypto.randomUUID(),
+    [],
+  );
+  /** The command to run for what was heard, with common mishearings mended. */
+  const heardVoiceCommand = (command: string) =>
+    liveDrawingOnRef.current ? commandForHeardSpeech(command) : command;
   const heldVoiceMetaRef = useRef<VoiceDecisionMetadata | null>(null);
   const incomingVoiceMetaRef = useRef<VoiceDecisionMetadata | null>(null);
   const voiceCoalescerRef = useRef<VoiceCommandCoalescer | null>(null);
@@ -659,6 +720,7 @@ export function AirboardPrototype({
           engine: "realtime",
         };
         heldVoiceMetaRef.current = null;
+        if (metadata.draftKey) liveDrawingRef.current?.release(metadata.draftKey);
         runVoiceDecisionRef.current?.(decision, metadata, flushInfo);
       },
       // The held command's metadata is recorded right after push() returns,
@@ -666,10 +728,35 @@ export function AirboardPrototype({
       onHold: () => {
         queueMicrotask(() => speculateHeldVoiceCommandRef.current?.());
       },
-      flushImmediately: (decision) => isCompleteLocalEditCommand(decision.command),
+      flushImmediately: (decision) =>
+        isCompleteLocalEditCommand(heardVoiceCommand(decision.command)),
+      continuesHeldCommand: (held, text, verdict) =>
+        liveDrawingOnRef.current
+          ? liveDrawingRef.current!.continues(held, text, verdict)
+          : verdict === "joins",
+      liveDrawing: () => liveDrawingOnRef.current,
     });
   }
   const voiceCoalescer = voiceCoalescerRef.current;
+  if (liveDrawingRef.current === null) {
+    liveDrawingRef.current = new LiveDrawing({
+      base: () => ({ board: boardRef.current, selectedIds: selectedElementIdsRef.current }),
+      env: () => liveDraftEnvRef.current!(),
+      peek: (transcript) => voiceRouter.peek(transcript),
+      previewContinuation: (transcript, decision) =>
+        voiceCoalescer.previewContinuation(transcript, decision),
+      repaint: () => renderRef.current(),
+      now: () => Date.now(),
+      setTimer: (callback, ms) => window.setTimeout(callback, ms),
+      clearTimer: (handle) => window.clearTimeout(handle as number),
+    });
+  }
+  const liveDrawing = liveDrawingRef.current;
+  /** Live drawing, unless it is off or there is no visible board to draw on. */
+  const activeLiveDrawing = useCallback(
+    () => (liveDrawingOnRef.current && diagramVisibleRef.current ? liveDrawing : null),
+    [liveDrawing],
+  );
   const palmVoiceGestureTrackerRef = useRef<PalmVoiceGestureTracker | null>(null);
   if (palmVoiceGestureTrackerRef.current === null) {
     palmVoiceGestureTrackerRef.current = new PalmVoiceGestureTracker();
@@ -750,8 +837,8 @@ export function AirboardPrototype({
    */
   const voiceAddressedByRef = useRef<{ addressedBy: SemanticIntentAddressedBy | undefined } | null>(null);
   const currentPointingRef = useRef<(() => SpeechPointing | null) | null>(null);
+  const peekVoiceReferenceRef = useRef<(() => VoiceReference) | null>(null);
   const undoRedoRef = useRef<{ undo: (count: number) => void; redo: (count: number) => void } | null>(null);
-  const executeSceneIntentRef = useRef<((intent: BoardSceneIntent) => SceneIntentExecutionResult) | null>(null);
   const frameBoardBoundsRef = useRef<((bounds: { x: number; y: number; width: number; height: number }) => void) | null>(null);
   const undoStackRef = useRef<UndoAction[]>([]);
   const sceneRedoStackRef = useRef<UndoAction[]>([]);
@@ -796,8 +883,7 @@ export function AirboardPrototype({
     attempt: number;
     timer: ReturnType<typeof setTimeout> | null;
     stableTimer: ReturnType<typeof setTimeout> | null;
-    pending: boolean;
-  }>({ attempt: 0, timer: null, stableTimer: null, pending: false });
+  }>({ attempt: 0, timer: null, stableTimer: null });
   const startCameraRef = useRef<(() => Promise<void>) | null>(null);
   const recoverCameraRef = useRef<((reason: CameraRecoveryReason) => void) | null>(null);
   const shortcutsActiveRef = useRef(false);
@@ -983,7 +1069,12 @@ export function AirboardPrototype({
   const titleCancelPendingRef = useRef(false);
   const titleCommitInFlightRef = useRef(false);
   const [speechSupported, setSpeechSupported] = useState(false);
-  const [speechArmed, setSpeechArmed] = useState(false);
+  const [voiceLink, setVoiceLink] = useState<VoiceLink>("off");
+  const [audioHeld, setAudioHeld] = useState(false);
+  /** The computer itself has muted the microphone. */
+  const [inputMuted, setInputMuted] = useState(false);
+  // The browser asked for the microphone, and the answer was not yes.
+  const [microphoneDeclined, setMicrophoneDeclined] = useState(false);
   const [microphonePermission, setMicrophonePermission] =
     useState<MediaPermissionState>("unsupported");
   const [cameraPermission, setCameraPermission] =
@@ -991,7 +1082,20 @@ export function AirboardPrototype({
   const [speechEngine, setSpeechEngine] = useState<SpeechEngine>("loading");
   const [realtimeTranscriptionConfig, setRealtimeTranscriptionConfig] =
     useState<RealtimeTranscriptionConfig | null>(null);
+  const voiceConfigLoadedAtRef = useRef(0);
+  /** The newest load of that config; null once it has failed. */
+  const voiceConfigLoadRef = useRef<Promise<RealtimeTranscriptionConfig | null>>(Promise.resolve(null));
+  const liveDrawingOn = useMemo(
+    () => liveDrawingEnabled(realtimeTranscriptionConfig),
+    [realtimeTranscriptionConfig],
+  );
+  liveDrawingOnRef.current = liveDrawingOn;
+  useEffect(() => {
+    if (!liveDrawingOn) liveDrawing.reset();
+  }, [liveDrawing, liveDrawingOn]);
   const [speechHeardText, setSpeechHeardText] = useState("");
+  /** The part of it that is a command, shown over the board. */
+  const [heardCommandText, setHeardCommandText] = useState("");
   const [speechRecognitionStatus, setSpeechRecognitionStatus] =
     useState<SpeechRecognitionStatus>("idle");
   const speechRecognitionStatusRef = useRef<SpeechRecognitionStatus>("idle");
@@ -1116,23 +1220,39 @@ export function AirboardPrototype({
   const [airoSounds, setAiroSounds] = useState(true);
   useEffect(() => setAiroSounds(airoSoundsEnabled()), []);
   const [airoNotice, setAiroNotice] = useState<
-    { id: number; tone: "warning" | "question"; detail: string } | null
+    { id: number; tone: "warning" | "question" | "info"; detail: string; cannotHear?: boolean } | null
   >(null);
   const airoNoticeSequenceRef = useRef(0);
   const showAiroNotice = useCallback(
-    (notice: { tone: "warning" | "question"; detail: string }) => {
+    (notice: { tone: "warning" | "question" | "info"; detail: string }) => {
       airoNoticeSequenceRef.current += 1;
       setAiroNotice({ id: airoNoticeSequenceRef.current, ...notice });
     },
     [],
   );
   useEffect(() => {
-    if (!airoNotice) return;
+    // "Airo can't hear you" is true until something changes it.
+    if (!airoNotice || airoNotice.cannotHear) return;
     const timer = window.setTimeout(() => {
       setAiroNotice((current) => (current?.id === airoNotice.id ? null : current));
-    }, airoNotice.tone === "question" ? AIRO_QUESTION_VISIBLE_MS : AIRO_NOTICE_VISIBLE_MS);
+    }, Math.max(
+      airoNotice.tone === "question" ? AIRO_QUESTION_VISIBLE_MS : AIRO_NOTICE_VISIBLE_MS,
+      airoNotice.detail.length * AIRO_NOTICE_MS_PER_CHARACTER,
+    ));
     return () => window.clearTimeout(timer);
   }, [airoNotice]);
+  /** Airo cannot hear anyone: said once, and on screen until it can again. */
+  const showCannotHear = useCallback((detail: string) => {
+    setAiroNotice((current) => {
+      if (current?.cannotHear) return current;
+      airoNoticeSequenceRef.current += 1;
+      return { id: airoNoticeSequenceRef.current, tone: "warning", detail, cannotHear: true };
+    });
+  }, []);
+  const clearCannotHear = useCallback(
+    () => setAiroNotice((current) => (current?.cannotHear ? null : current)),
+    [],
+  );
   const finishOnboarding = useCallback(() => {
     setOnboardingVisible(false);
     try {
@@ -1149,7 +1269,8 @@ export function AirboardPrototype({
         // The first change made by any means ends the first-run card.
         finishOnboarding();
         setUndoToast({ id: nextEntry.id, detail: entry.detail });
-        setAiroNotice(null);
+        // "Airo can't hear you" stays until it can.
+        setAiroNotice((current) => (current?.cannotHear ? current : null));
       }
       setCopilotActivity((current) => {
         const previous = current[current.length - 1];
@@ -1192,10 +1313,12 @@ export function AirboardPrototype({
       });
     };
     refresh();
+    const stopWatching = watchMediaPermissions(refresh);
     window.addEventListener("focus", refresh);
     document.addEventListener("visibilitychange", refresh);
     return () => {
       cancelled = true;
+      stopWatching();
       window.removeEventListener("focus", refresh);
       document.removeEventListener("visibilitychange", refresh);
     };
@@ -1204,13 +1327,27 @@ export function AirboardPrototype({
     cameraStatus === "starting" ||
     cameraStatus === "tracker_loading" ||
     cameraStatus === "active";
-  const render = useCallback(() => {
+  const render = useCallback((withDrafts: boolean = true) => {
     const canvas = canvasRef.current;
     if (!canvas) {
       return;
     }
 
-    renderBoard(canvas, boardRef.current, {
+    // The real board, with what is being spoken drawn over it. A command that
+    // is just being applied paints after each of its changes, all before the
+    // next frame: working its draft out again each time could take seconds.
+    const applying = commandDraftRef.current !== null;
+    if (applying) paintedWithoutDraftsRef.current = true;
+    const live =
+      withDrafts && !applying ? liveDrawing.view(boardRef.current, prefersReducedMotion()) : null;
+    if (liveDrawing.moving() && liveFrameRef.current === null) {
+      liveFrameRef.current = requestAnimationFrame(() => {
+        liveFrameRef.current = null;
+        renderRef.current();
+      });
+    }
+    renderBoard(canvas, live?.board ?? boardRef.current, {
+      ...(live ? { elementOpacity: live.opacity } : {}),
       view: boardViewportRef.current,
       // Lightboard content sits on DOM layers (camera underlay + scrim), so
       // the canvas itself stays transparent there.
@@ -1232,11 +1369,21 @@ export function AirboardPrototype({
     boardTheme,
     ghostElement,
     hoverElementId,
+    liveDrawing,
     localContrastPlatesEnabled,
     screenUnderlayStatus,
     selectedElementId,
     selectedElementIds,
   ]);
+  renderRef.current = render;
+  useEffect(
+    () => () => {
+      liveDrawing.reset();
+      if (liveFrameRef.current !== null) cancelAnimationFrame(liveFrameRef.current);
+      liveFrameRef.current = null;
+    },
+    [liveDrawing],
+  );
 
   // Board media lives in a private bucket. Resolve authenticated blobs into
   // canvas-safe image sources and retain them until their scene references go
@@ -1495,6 +1642,7 @@ export function AirboardPrototype({
   const applyResyncedBoard = useCallback(
     (state: BoardState) => {
       boardRef.current = state;
+      liveDrawing.reset();
       sceneRedoStackRef.current = [];
       undoStackRef.current = [];
       setSelectedElementId(null);
@@ -1505,7 +1653,7 @@ export function AirboardPrototype({
       render();
       schedulePersistentSnapshot(state);
     },
-    [refreshRealtimeSpeechKeyterms, render, schedulePersistentSnapshot],
+    [liveDrawing, refreshRealtimeSpeechKeyterms, render, schedulePersistentSnapshot],
   );
   const applyResyncedBoardRef = useRef(applyResyncedBoard);
   useEffect(() => {
@@ -1517,6 +1665,9 @@ export function AirboardPrototype({
 
   const selectSceneElements = useCallback((ids: string[], primary = ids.at(-1) ?? null) => {
     const activeIds = ids.filter((id) => boardRef.current.elements[id]?.status === "active");
+    // At once, not after the next render: the next step of the same command,
+    // and the next draft, act on what this one selected.
+    selectedElementIdsRef.current = activeIds;
     setSelectedElementIds(activeIds);
     setSelectedElementId(primary && activeIds.includes(primary) ? primary : activeIds.at(-1) ?? null);
   }, []);
@@ -1555,127 +1706,52 @@ export function AirboardPrototype({
     [applyLocalEvent],
   );
 
-  const patchSceneElements = useCallback(
-    (
-      changes: readonly { elementId: string; patches: BoardElementPatchOperation[] }[],
-      options: { recordHistory?: boolean } = {},
-    ) => {
-      const combined = new Map<string, BoardElementPatchOperation[]>();
-      for (const change of changes) {
-        if (change.patches.length === 0) continue;
-        combined.set(change.elementId, [
-          ...(combined.get(change.elementId) ?? []),
-          ...change.patches,
-        ]);
-      }
-      const entries = [...combined].flatMap(([elementId, patches]) => {
-        const element = boardRef.current.elements[elementId];
-        if (!element) return [];
-        return [{ elementId, patches, inversePatches: invertBoardElementPatches(element, patches) }];
-      });
-      if (entries.length === 0) return;
-      if (options.recordHistory !== false) {
-        const inverseEntries = entries.flatMap(({ elementId, inversePatches }) =>
-          inversePatches.length > 0 ? [{ elementId, inversePatches }] : [],
-        );
-        if (inverseEntries.length > 0) {
-          undoStackRef.current.push({ type: "scene_batch", entries: inverseEntries });
+  const sceneCreationDefaultsRef = useRef({ creatorId: accountUserId, stampEmoji: selectedStampEmoji });
+  sceneCreationDefaultsRef.current = { creatorId: accountUserId, stampEmoji: selectedStampEmoji };
+  // Every change to scene elements, on the live board. Live drawing runs the
+  // same code on a scratch copy (see scene/sceneMutations.ts).
+  const sceneMutations = useMemo(
+    () =>
+      createSceneMutations({
+        board: () => boardRef.current,
+        apply: applyLocalEvent,
+        boardSessionId: () => boardSessionIdRef.current,
+        creatorId: () => sceneCreationDefaultsRef.current.creatorId,
+        newId: newElementId,
+        selectedIds: () => selectedElementIdsRef.current,
+        select: selectSceneElements,
+        recordUndo: (entry) => {
+          undoStackRef.current.push(entry);
           sceneRedoStackRef.current = [];
-        }
-      }
-      for (const { elementId, patches } of entries) {
-        const element = boardRef.current.elements[elementId];
-        if (!element) continue;
-        applyLocalEvent({
-          ...createEventEnvelope({
-            boardSessionId: boardSessionIdRef.current,
-            actorParticipantId: PARTICIPANT_ID,
-          }),
-          type: "element.patched",
-          elementId,
-          patches,
-          baseRevision: element.revision,
-        });
-      }
-    },
-    [applyLocalEvent],
+        },
+        undoDepth: () => undoStackRef.current.length,
+        foldUndo: (depth, entry) => {
+          undoStackRef.current.splice(depth);
+          undoStackRef.current.push(entry);
+          sceneRedoStackRef.current = [];
+        },
+        stampEmoji: () => sceneCreationDefaultsRef.current.stampEmoji,
+        pendingTableSize: () => pendingTableSizeRef.current,
+        onCreated: (element, { edit }) => {
+          if (edit) setEditingElementId(element.id);
+          setActiveCreationTool("move");
+          activeCreationToolRef.current = "move";
+          setActiveObjectTool("select");
+          setCommandFeedback(`${sceneElementKindLabel(element.kind)} added.`);
+        },
+        onDeleted: (elementIds) => {
+          setEditingElementId((current) => current && elementIds.includes(current) ? null : current);
+        },
+      }),
+    [applyLocalEvent, newElementId, selectSceneElements],
   );
-
-  const applySceneElementLifecycle = useCallback(
-    (elementId: string, type: "element.deleted" | "element.restored") => {
-      const element = boardRef.current.elements[elementId];
-      if (!element) return;
-      if (type === "element.deleted") {
-        if (element.kind === "section") {
-          patchSceneElements(
-            element.memberIds.flatMap((memberId) => {
-              const member = boardRef.current.elements[memberId];
-              return member?.status === "active" && member.sectionId === element.id
-                ? [{
-                    elementId: member.id,
-                    patches: [{ op: "field.unset" as const, path: ["sectionId"] }],
-                  }]
-                : [];
-            }),
-            { recordHistory: false },
-          );
-        } else if (element.sectionId) {
-          const section = boardRef.current.elements[element.sectionId];
-          if (section?.kind === "section" && section.status === "active") {
-            patchSceneElements([{
-              elementId: section.id,
-              patches: [{
-                op: "field.set",
-                path: ["memberIds"],
-                value: section.memberIds.filter((id) => id !== element.id),
-              }],
-            }], { recordHistory: false });
-          }
-        }
-      }
-      applyLocalEvent({
-        ...createEventEnvelope({
-          boardSessionId: boardSessionIdRef.current,
-          actorParticipantId: PARTICIPANT_ID,
-        }),
-        type,
-        elementId,
-      });
-      if (type === "element.restored") {
-        if (element.kind === "section") {
-          patchSceneElements(
-            element.memberIds.flatMap((memberId) => {
-              const member = boardRef.current.elements[memberId];
-              return member?.status === "active" && !member.sectionId
-                ? [{
-                    elementId: member.id,
-                    patches: [{
-                      op: "field.set" as const,
-                      path: ["sectionId"],
-                      value: element.id,
-                    }],
-                  }]
-                : [];
-            }),
-            { recordHistory: false },
-          );
-        } else if (element.sectionId) {
-          const section = boardRef.current.elements[element.sectionId];
-          if (section?.kind === "section" && section.status === "active") {
-            patchSceneElements([{
-              elementId: section.id,
-              patches: [{
-                op: "field.set",
-                path: ["memberIds"],
-                value: [...new Set([...section.memberIds, element.id])],
-              }],
-            }], { recordHistory: false });
-          }
-        }
-      }
-    },
-    [applyLocalEvent, patchSceneElements],
-  );
+  const {
+    patchElements: patchSceneElements,
+    applyLifecycle: applySceneElementLifecycle,
+    deleteElements: deleteSceneElementsAsBatch,
+    commitElement: commitSceneElement,
+    createAtPoint: createSceneElementAtPoint,
+  } = sceneMutations;
 
   const deleteSceneElement = useCallback(
     (elementId: string) => {
@@ -1692,37 +1768,6 @@ export function AirboardPrototype({
       if (editingElementId === elementId) setEditingElementId(null);
     },
     [applySceneElementLifecycle, editingElementId, selectSceneElements],
-  );
-
-  const deleteSceneElementsAsBatch = useCallback(
-    (elementIds: readonly string[]) => {
-      const activeIds = [...new Set(elementIds)].filter(
-        (id) => {
-          const element = boardRef.current.elements[id];
-          return Boolean(
-            element?.status === "active" &&
-            !sceneElementLockedForMutation(boardRef.current, element),
-          );
-        },
-      );
-      if (activeIds.length === 0) return [];
-      const selectionBefore = [...selectedElementIdsRef.current];
-      const selectionAfter = selectionBefore.filter((id) => !activeIds.includes(id));
-      undoStackRef.current.push({
-        type: "scene_deleted_batch",
-        elementIds: activeIds,
-        selectionBefore,
-        selectionAfter,
-      });
-      sceneRedoStackRef.current = [];
-      for (const elementId of activeIds) {
-        applySceneElementLifecycle(elementId, "element.deleted");
-      }
-      selectSceneElements(selectionAfter);
-      setEditingElementId((current) => current && activeIds.includes(current) ? null : current);
-      return activeIds;
-    },
-    [applySceneElementLifecycle, selectSceneElements],
   );
 
   const deleteSectionWithContents = useCallback(
@@ -1748,142 +1793,6 @@ export function AirboardPrototype({
       );
     },
     [],
-  );
-
-  const commitSceneElement = useCallback(
-    (draft: BoardSceneElement, options: { edit?: boolean; select?: boolean } = {}) => {
-      const zIndex = Object.values(boardRef.current.elements).reduce(
-        (maximum, element) => Math.max(maximum, element.zIndex),
-        0,
-      ) + 1;
-      let element = {
-        ...draft,
-        boardId: boardSessionIdRef.current,
-        zIndex,
-      } as BoardSceneElement;
-      const containingSection = element.kind === "section"
-        ? undefined
-        : Object.values(boardRef.current.elements)
-          .filter(
-            (candidate): candidate is Extract<BoardSceneElement, { kind: "section" }> =>
-              candidate.kind === "section" &&
-              candidate.status === "active" &&
-              candidate.visible &&
-              sceneElementFitsInside(element, candidate),
-          )
-          .sort((a, b) => b.zIndex - a.zIndex)[0];
-      if (containingSection) {
-        element = { ...element, sectionId: containingSection.id } as BoardSceneElement;
-      }
-      undoStackRef.current.push({ type: "scene_created", elementId: element.id });
-      sceneRedoStackRef.current = [];
-      applyLocalEvent({
-        ...createEventEnvelope({
-          boardSessionId: boardSessionIdRef.current,
-          actorParticipantId: PARTICIPANT_ID,
-        }),
-        type: "element.created",
-        element,
-      });
-      if (containingSection) {
-        patchSceneElements([{
-          elementId: containingSection.id,
-          patches: [{
-            op: "field.set",
-            path: ["memberIds"],
-            value: [...new Set([...containingSection.memberIds, element.id])],
-          }],
-        }], { recordHistory: false });
-      }
-      if (options.select !== false) selectSceneElements([element.id], element.id);
-      if (options.edit) setEditingElementId(element.id);
-      setActiveCreationTool("move");
-      activeCreationToolRef.current = "move";
-      setActiveObjectTool("select");
-      setCommandFeedback(`${sceneElementKindLabel(element.kind)} added.`);
-      return element;
-    },
-    [applyLocalEvent, patchSceneElements, selectSceneElements],
-  );
-
-  const commitSceneElementsAsBatch = useCallback(
-    (
-      drafts: readonly BoardSceneElement[],
-      options: { select?: boolean } = {},
-    ) => {
-      if (drafts.length === 0) return [];
-      const selectionBefore = [...selectedElementIdsRef.current];
-      const historyStart = undoStackRef.current.length;
-      const created = drafts.map((draft) => commitSceneElement(draft, { select: false }));
-      const elementIds = created.map(({ id }) => id);
-      const selectionAfter = options.select === false ? selectionBefore : elementIds;
-      undoStackRef.current.splice(historyStart);
-      undoStackRef.current.push({
-        type: "scene_created_batch",
-        elementIds,
-        selectionBefore,
-        selectionAfter,
-      });
-      sceneRedoStackRef.current = [];
-      const last = created.at(-1);
-      if (last && options.select !== false) selectSceneElements(elementIds, last.id);
-      return created;
-    },
-    [commitSceneElement, selectSceneElements],
-  );
-
-  const createSceneElementAtPoint = useCallback(
-    (
-      tool: CreationToolId,
-      point: AnnotationPoint,
-      options: {
-        table?: { rows: number; columns: number };
-        label?: string;
-        language?: CodeLanguage;
-        /** Shift away from existing elements, trying this direction first. */
-        avoidOverlap?: SceneIntentPlacementDirection;
-        /** Open the on-canvas text editor; commands leave focus in the Airo field. */
-        edit?: boolean;
-        /** Attached ends for a connector placed between shapes. */
-        connector?: NonNullable<SceneCreationOptions["connector"]>;
-      } = {},
-    ) => {
-      const { avoidOverlap, edit = true, ...creationOptions } = options;
-      const attachmentTarget = tool === "stamp" || tool === "insert:face-stamp"
-        ? findSceneElementAtPoint(boardRef.current, point)
-        : null;
-      const drafted = createSceneElementForTool(tool, {
-        boardId: boardSessionIdRef.current,
-        ...(accountUserId ? { creatorId: accountUserId } : {}),
-        point,
-        stampEmoji: selectedStampEmoji,
-        ...(tool === "table" && !creationOptions.table ? { table: pendingTableSizeRef.current } : {}),
-        ...creationOptions,
-      });
-      if (!drafted) return null;
-      const element = avoidOverlap && OPEN_SPOT_KINDS.has(drafted.kind)
-        ? { ...drafted, transform: openSceneTransform(boardRef.current, drafted.transform, avoidOverlap) }
-        : drafted;
-      const created = commitSceneElement(element, {
-        edit: edit && ["sticky", "shape", "text", "code_block", "mind_map_node"].includes(element.kind),
-      });
-      if (created.kind === "stamp" && attachmentTarget && attachmentTarget.id !== created.id) {
-        const cellId = attachmentTarget.kind === "table"
-          ? tableCellIdAtPoint(attachmentTarget, point)
-          : null;
-        patchSceneElements([{
-          elementId: created.id,
-          patches: [{
-            op: "attachment.changed",
-            attachment: cellId
-              ? { kind: "table_cell", tableId: attachmentTarget.id, cellId }
-              : { kind: "element", elementId: attachmentTarget.id, anchor: "auto" },
-          }],
-        }], { recordHistory: false });
-      }
-      return created;
-    },
-    [accountUserId, commitSceneElement, patchSceneElements, selectedStampEmoji],
   );
 
   const commitSceneText = useCallback(
@@ -2537,514 +2446,93 @@ export function AirboardPrototype({
     return true;
   }, [render]);
 
-  const executeSceneIntent = useCallback(
-    (intent: BoardSceneIntent): SceneIntentExecutionResult => {
-      if (intent.type === "invalid") {
-        setCommandFeedback(
-          intent.reason === "TABLE_CELL_LIMIT_EXCEEDED"
-            ? "Tables can contain at most 500 cells."
-            : "Use positive row and column counts.",
-        );
-        return "rejected";
-      }
-      const rect = canvasRef.current?.getBoundingClientRect();
-      const panel = canvasRef.current
-        ?.closest(".canvas-workspace")
-        ?.querySelector(".canvas-copilot")
-        ?.getBoundingClientRect();
-      const center = boardPointFromScreen(
-        boardViewportRef.current,
-        rect
-          ? unobscuredCanvasCenter(rect, panel ?? null)
-          : { x: 480, y: 320 },
-      );
-      const reference = voiceReferenceRef.current;
-      const targetIds = (target: SceneIntentTarget) =>
-        resolveSceneIntentTargetIds(boardRef.current, target, selectedElementIdsRef.current, reference);
-      // "here": where the hand pointed while speaking; typed commands and
-      // speech with no recent pointing land in the middle of the view.
-      const pointerPoint = reference?.point ?? center;
+  /** Board point in the middle of what the Airo panel leaves visible. */
+  const commandViewCenter = useCallback((): AnnotationPoint => {
+    const rect = canvasRef.current?.getBoundingClientRect();
+    const panel = canvasRef.current
+      ?.closest(".canvas-workspace")
+      ?.querySelector(".canvas-copilot")
+      ?.getBoundingClientRect();
+    return boardPointFromScreen(
+      boardViewportRef.current,
+      rect
+        ? unobscuredCanvasCenter(rect, panel ?? null)
+        : { x: 480, y: 320 },
+    );
+  }, []);
 
-      if (intent.type === "undo" || intent.type === "redo") {
+  /** The visible part of the board, in board units. */
+  const visibleBoardWindow = useCallback(() => {
+    const rect = canvasRef.current?.getBoundingClientRect();
+    const { scale } = boardViewportRef.current;
+    return {
+      canvasWidth: (rect?.width ?? 900) / scale,
+      canvasHeight: (rect?.height ?? 600) / scale,
+      viewOrigin: boardPointFromScreen(boardViewportRef.current, { x: 0, y: 0 }),
+    };
+  }, []);
+
+  liveDraftEnvRef.current = () => ({
+    boardSessionId: boardSessionIdRef.current,
+    creatorId: accountUserId,
+    reference: peekVoiceReferenceRef.current?.() ?? null,
+    pointer: lastGesturePointerRef.current ? { ...lastGesturePointerRef.current } : null,
+    viewCenter: commandViewCenter(),
+    ...visibleBoardWindow(),
+    strokeColor,
+    stampEmoji: selectedStampEmoji,
+    tableSize: pendingTableSizeRef.current,
+    plannerAvailable: Boolean(semanticIntentConfigRef.current?.available),
+  });
+
+  const sceneIntentHost = useMemo<SceneIntentHost>(
+    () => ({
+      board: () => boardRef.current,
+      boardSessionId: () => boardSessionIdRef.current,
+      creatorId: () => sceneCreationDefaultsRef.current.creatorId,
+      newId: newElementId,
+      selectedIds: () => selectedElementIdsRef.current,
+      select: selectSceneElements,
+      mutations: sceneMutations,
+      reference: () => voiceReferenceRef.current,
+      viewCenter: () => commandDraftRef.current?.env.viewCenter ?? commandViewCenter(),
+      feedback: setCommandFeedback,
+      stepHistory: (direction, count) => {
         const step = undoRedoRef.current;
-        if (!step) return "unrecognized";
-        if (intent.type === "undo") step.undo(intent.count);
-        else step.redo(intent.count);
-        return "applied";
-      }
-      if (intent.type === "correct") {
-        // "No, I meant …": take back the last change, then do what was meant.
-        // Only a change redo can put back is taken back here, so a correction
-        // that turns out not to apply leaves the board exactly as it was and
-        // the later stages (the legacy correction grammar, the planner) read
-        // the sentence against that board. Anything else goes to them as is.
+        if (!step) return false;
+        step[direction](count);
+        return true;
+      },
+      takeBackLast: () => {
         const last = undoStackRef.current.at(-1);
-        if (!last || !undoEntryCanBeRedone(last)) return "rejected";
-        const definition = intent.shapeKind
-          ? ALL_SHAPES.find(({ kind }) => kind === intent.shapeKind)
-          : undefined;
-        if (!intent.intent && !definition) return "rejected";
-        const replaced = resolveContextualSceneTarget(boardRef.current, "it", [], null)[0];
-        const replacedElement = replaced ? boardRef.current.elements[replaced] : undefined;
+        if (!last || !undoEntryCanBeRedone(last)) return null;
         const redoDepth = sceneRedoStackRef.current.length;
+        // Undo and redo select what they change. In "no, I meant delete this",
+        // "this" is what the person had selected.
+        const selected = selectedElementIdsRef.current;
+        const selectAgain = () => {
+          const still = selected.filter((id) => boardRef.current.elements[id]?.status === "active");
+          if (still.length > 0) selectSceneElements(still);
+        };
         undoRedoRef.current?.undo(1);
-        let corrected: SceneIntentExecutionResult;
-        if (intent.intent) {
-          corrected = executeSceneIntentRef.current?.(intent.intent) ?? "unrecognized";
-        } else {
-          const created = createSceneElementAtPoint(
-            `shape:${definition!.id}`,
-            replacedElement ? elementCenter(replacedElement) : center,
-            { avoidOverlap: "right", edit: false, label: uniqueGeneratedSceneLabel(boardRef.current, definition!.label) },
-          );
-          corrected = created ? "applied" : "rejected";
-        }
-        if (corrected === "rejected" || corrected === "unrecognized") {
-          // Put the undone change back before anything else reads the sentence.
-          if (sceneRedoStackRef.current.length > redoDepth) undoRedoRef.current?.redo(1);
-          return "rejected";
-        }
-        return corrected;
-      }
-      if (intent.type === "zoom_to_fit") {
-        const placed = Object.values(boardRef.current.elements).filter(
-          (element) => element.status === "active" && element.visible && element.kind !== "connector",
-        );
-        if (placed.length === 0) {
-          setCommandFeedback("The board is empty, so there's nothing to fit.");
-          return "applied";
-        }
-        frameBoardBoundsRef.current?.(sceneElementUnionBounds(placed, 0));
-        return "applied";
-      }
-      if (intent.type === "focus") {
-        const ids = targetIds(intent.target);
-        const elements = ids.flatMap((id) => boardRef.current.elements[id] ? [boardRef.current.elements[id]!] : []);
-        if (elements.length === 0) return "rejected";
-        frameBoardBoundsRef.current?.(sceneElementUnionBounds(elements, 120));
-        return "applied";
-      }
-
-      if (intent.type === "create_connected") {
-        const targetMatches = targetIds(intent.to);
-        if (targetMatches.length !== 1) {
-          setCommandFeedback(
-            targetMatches.length === 0
-              ? "I couldn't find the element to connect to."
-              : "More than one element matches that name; select one and try again.",
-          );
-          return "rejected";
-        }
-        const targetId = targetMatches[0];
-        const target = targetId ? boardRef.current.elements[targetId] : null;
-        const definition = ALL_SHAPES.find(({ kind }) => kind === intent.shapeKind);
-        if (!target || !definition) return "unrecognized";
-        const targetCenter = elementCenter(target);
-        const createPoint = {
-          x: targetCenter.x + target.transform.width / 2 + 180,
-          y: targetCenter.y,
-        };
-        const label = intent.label && intent.generatedLabel
-          ? uniqueGeneratedSceneLabel(boardRef.current, intent.label)
-          : intent.label;
-        const drafted = createSceneElementForTool(`shape:${definition.id}`, {
-          boardId: boardSessionIdRef.current,
-          ...(accountUserId ? { creatorId: accountUserId } : {}),
-          point: createPoint,
-          ...(label ? { label } : {}),
-        });
-        if (!drafted) return "unrecognized";
-        const created = {
-          ...drafted,
-          transform: openSceneTransform(boardRef.current, drafted.transform, "right"),
-        };
-        const createdCenter = elementCenter(created);
-        const start = connectorAnchorPoint(created, "auto", targetCenter);
-        const end = connectorAnchorPoint(target, "auto", createdCenter);
-        const connector = createBoardSceneElement({
-          id: crypto.randomUUID(),
-          boardId: boardSessionIdRef.current,
-          kind: "connector",
-          pathKind: intent.pathKind,
-          transform: boundsBetween(start, end),
-          start: {
-            point: start,
-            binding: { elementId: created.id, anchor: "auto" },
-            decoration: "none",
+        selectAgain();
+        return {
+          putBack: () => {
+            if (sceneRedoStackRef.current.length > redoDepth) undoRedoRef.current?.redo(1);
+            selectAgain();
           },
-          end: {
-            point: end,
-            binding: { elementId: target.id, anchor: "auto" },
-            decoration: "solid_arrow",
-          },
-          ...(accountUserId ? { creatorId: accountUserId } : {}),
-        });
-        commitSceneElementsAsBatch([created, connector]);
-        return "applied";
-      }
-
-      if (intent.type === "create") {
-        const placement = intent.placement;
-        const relative = placement && "direction" in placement ? placement : null;
-        const placementAnchorIds = !relative
-          ? []
-          : relative.target === "selection"
-            ? [...selectedElementIdsRef.current].reverse()
-            : targetIds(
-              relative.target === "contextual"
-                ? { kind: "contextual", pronoun: relative.pronoun }
-                : { kind: "visible_label", label: relative.label },
-            );
-        const placementAnchor = placementAnchorIds
-          .map((id) => boardRef.current.elements[id])
-          .find((element): element is BoardSceneElement => Boolean(element?.status === "active"));
-        if (relative && !placementAnchor) {
-          // Possibly a shape Airo drew: the planner sees those.
-          setCommandFeedback(
-            relative.target === "visible_label"
-              ? `I couldn't find “${relative.label}” on the board, so nothing was added.`
-              : "Point at, or select, the shape to place it next to.",
-          );
-          return "rejected";
-        }
-        const placementCenter = placementAnchor && relative
-          ? sceneIntentPlacementPoint(placementAnchor, relative.direction)
-          : placement?.target === "pointer"
-            ? pointerPoint
-            : center;
-        if (intent.kind === "media") {
-          setCommandFeedback("Choose an image, GIF, or video to add.");
-          requestMediaAtPoint(placementCenter);
-          return "deferred";
-        }
-        if (intent.kind === "link_preview") {
-          void insertLinkAtPoint(placementCenter);
-          return "deferred";
-        }
-        if (intent.kind === "section" && selectedElementIdsRef.current.length > 0) {
-          const members = selectedElementIdsRef.current.flatMap((id) =>
-            boardRef.current.elements[id] ? [boardRef.current.elements[id]!] : [],
-          );
-          if (members.some((member) => sceneElementLockedForMutation(boardRef.current, member))) {
-            setCommandFeedback("Unlock the selected elements before placing them in a section.");
-            return "rejected";
-          }
-          if (members.length > 0) {
-            const sectionBounds = sceneElementUnionBounds(members, 48);
-            const section = commitSceneElement(createBoardSceneElement({
-              id: crypto.randomUUID(),
-              boardId: boardSessionIdRef.current,
-              kind: "section",
-              transform: { ...sectionBounds, rotation: 0 },
-              memberIds: members.map(({ id }) => id),
-              title: createRichTextDocument(intent.label ?? "Section"),
-              ...(accountUserId ? { creatorId: accountUserId } : {}),
-            }));
-            patchSceneElements(members.map((member) => ({
-              elementId: member.id,
-              patches: [{ op: "field.set" as const, path: ["sectionId"], value: section.id }],
-            })), { recordHistory: false });
-            return "applied";
-          }
-        }
-        let tool: CreationToolId | null = null;
-        if (intent.kind === "shape" && intent.shapeKind) {
-          const definition = ALL_SHAPES.find(({ kind }) => kind === intent.shapeKind);
-          tool = definition ? `shape:${definition.id}` : null;
-        } else {
-          tool = ({
-            sticky: "sticky",
-            text: "text",
-            section: "section",
-            table: "table",
-            stamp: "stamp",
-            code_block: "insert:code-block",
-            mind_map_node: "insert:mind-map",
-          } as Partial<Record<BoardSceneElement["kind"], CreationToolId>>)[intent.kind] ?? null;
-          if (intent.kind === "stamp" && intent.stampKind === "face") {
-            tool = "insert:face-stamp";
-          }
-        }
-        if (!tool) return "unrecognized";
-        const label = intent.label && intent.generatedLabel
-          ? uniqueGeneratedSceneLabel(boardRef.current, intent.label)
-          : intent.label;
-        const created = createSceneElementAtPoint(tool, placementCenter, {
-          avoidOverlap: relative?.direction ?? "right",
-          edit: false,
-          ...(label ? { label } : {}),
-          ...(intent.table ? { table: intent.table } : {}),
-          ...(intent.language ? { language: intent.language } : {}),
-        });
-        return created ? "applied" : "unrecognized";
-      }
-
-      if (intent.type === "connect") {
-        const fromIds = targetIds(intent.from);
-        let toIds = targetIds(intent.to);
-        if (intent.from.kind === "contextual" && intent.to.kind === "contextual") {
-          // "connect this to that": two things pointed at, else two selected.
-          const pointed = (reference?.pointedIds ?? []).filter((id) => boardRef.current.elements[id]?.status === "active");
-          const pair = pointed.length >= 2 ? pointed : selectedElementIdsRef.current;
-          toIds = pair.filter((id) => id !== fromIds[0]).slice(-1);
-        }
-        if (
-          (intent.from.kind === "visible_label" && fromIds.length !== 1) ||
-          (intent.to.kind === "visible_label" && toIds.length !== 1)
-        ) {
-          setCommandFeedback("Use unique visible names, or select the two elements to connect.");
-          return "rejected";
-        }
-        const fromId = fromIds[0];
-        const sameSelection =
-          intent.from.kind !== "visible_label" && intent.to.kind !== "visible_label";
-        const toId = sameSelection
-          ? toIds.find((id) => id !== fromId)
-          : toIds.find((id) => id !== fromId) ?? toIds.at(-1);
-        const from = fromId ? boardRef.current.elements[fromId] : null;
-        const to = toId ? boardRef.current.elements[toId] : null;
-        if (!from || !to || from.id === to.id) {
-          setCommandFeedback("Point at, name, or select two different shapes to connect.");
-          return "rejected";
-        }
-        const fromCenter = elementCenter(from);
-        const toCenter = elementCenter(to);
-        const start = connectorAnchorPoint(from, "auto", toCenter);
-        const end = connectorAnchorPoint(to, "auto", fromCenter);
-        commitSceneElementsAsBatch([createBoardSceneElement({
-          id: crypto.randomUUID(),
-          boardId: boardSessionIdRef.current,
-          kind: "connector",
-          pathKind: intent.pathKind,
-          transform: boundsBetween(start, end),
-          start: { point: start, binding: { elementId: from.id, anchor: "auto" }, decoration: "none" },
-          end: { point: end, binding: { elementId: to.id, anchor: "auto" }, decoration: "solid_arrow" },
-          label: createRichTextDocument(intent.label ?? ""),
-          ...(accountUserId ? { creatorId: accountUserId } : {}),
-        })]);
-        return "applied";
-      }
-
-      if (intent.type === "select_all") {
-        const ids = Object.values(boardRef.current.elements)
-          .filter((element) => element.status === "active" && element.visible)
-          .sort((left, right) => left.zIndex - right.zIndex)
-          .map(({ id }) => id);
-        selectSceneElements(ids);
-        return "applied";
-      }
-
-      const ids = targetIds(intent.target);
-      if (ids.length === 0) {
-        setCommandFeedback("I couldn't find a visible element matching that request.");
-        return "rejected";
-      }
-      if (intent.target.kind === "visible_label" && ids.length > 1) {
-        // A name shared by several shapes: let the planner pick its best guess.
-        setCommandFeedback("More than one visible element matches that name.");
-        return "rejected";
-      }
-      if (intent.type === "move_to") {
-        const elements = ids.flatMap((id) => {
-          const element = boardRef.current.elements[id];
-          return element && !sceneElementLockedForMutation(boardRef.current, element) ? [element] : [];
-        });
-        const destination = intent.destination;
-        let to: { x: number; y: number } | null = null;
-        if (destination.target === "pointer") {
-          to = reference?.point ?? null;
-        } else {
-          const anchorId = targetIds(
-            destination.target === "selection"
-              ? { kind: "selection" }
-              : destination.target === "contextual"
-                ? { kind: "contextual", pronoun: destination.pronoun }
-                : { kind: "visible_label", label: destination.label },
-          ).find((id) => !ids.includes(id));
-          const anchor = anchorId ? boardRef.current.elements[anchorId] : undefined;
-          to = anchor ? sceneIntentPlacementPoint(anchor, destination.direction) : null;
-        }
-        const moving = elements[0];
-        if (!moving || !to) {
-          setCommandFeedback("I couldn't tell where to move it. Point at the spot, or name a shape.");
-          return "rejected";
-        }
-        const from = elementCenter(moving);
-        patchSceneElements(buildUniformSceneMoveChanges(boardRef.current, elements, to.x - from.x, to.y - from.y));
-        return "applied";
-      }
-      if (intent.type === "change_shape") {
-        const changes = ids.flatMap((id) => {
-          const element = boardRef.current.elements[id];
-          return element?.kind === "shape" && !sceneElementLockedForMutation(boardRef.current, element)
-            ? [{ elementId: id, patches: [{ op: "field.set" as const, path: ["shapeKind"] as ["shapeKind"], value: intent.shapeKind }] }]
-            : [];
-        });
-        if (changes.length === 0) {
-          setCommandFeedback("Only shapes can change type.");
-          return "rejected";
-        }
-        patchSceneElements(changes);
-        return "applied";
-      }
-      if (intent.type === "reorder") {
-        const all = Object.values(boardRef.current.elements).filter((element) => element.status === "active");
-        const edge = intent.position === "front"
-          ? Math.max(...all.map(({ zIndex }) => zIndex)) + 1
-          : Math.min(...all.map(({ zIndex }) => zIndex)) - ids.length;
-        patchSceneElements(ids.map((id, index) => ({
-          elementId: id,
-          patches: [{ op: "field.set" as const, path: ["zIndex"], value: edge + index }],
-        })));
-        return "applied";
-      }
-      if (intent.type === "delete") {
-        const deleted = deleteSceneElementsAsBatch(ids);
-        if (deleted.length === 0) {
-          setCommandFeedback("Unlock the requested element before deleting it.");
-          return "rejected";
-        }
-        return "applied";
-      }
-      if (intent.type === "rename") {
-        const changes = ids.flatMap((id) => {
-          const element = boardRef.current.elements[id];
-          return element && !sceneElementLockedForMutation(boardRef.current, element)
-            ? [{ elementId: id, patches: sceneElementRenamePatches(element, intent.label) }]
-            : [];
-        });
-        if (changes.length === 0) {
-          setCommandFeedback("Unlock the requested element before renaming it.");
-          return "rejected";
-        }
-        patchSceneElements(changes);
-        return "applied";
-      }
-      if (intent.type === "move") {
-        const elements = ids.flatMap((id) => {
-          const element = boardRef.current.elements[id];
-          return element && !sceneElementLockedForMutation(boardRef.current, element) ? [element] : [];
-        });
-        if (elements.length === 0) {
-          setCommandFeedback("Unlock the requested element before moving it.");
-          return "rejected";
-        }
-        patchSceneElements(buildUniformSceneMoveChanges(
-          boardRef.current,
-          elements,
-          intent.dx,
-          intent.dy,
-        ));
-        return "applied";
-      }
-      if (intent.type === "resize") {
-        const changes: { elementId: string; patches: BoardElementPatchOperation[] }[] = ids.flatMap((id) => {
-          const element = boardRef.current.elements[id];
-          if (!element || sceneElementLockedForMutation(boardRef.current, element)) return [];
-          const width = Math.max(1, element.transform.width * intent.scaleX);
-          const height = Math.max(1, element.transform.height * intent.scaleY);
-          return [{
-            elementId: id,
-            patches: [
-              { op: "field.set" as const, path: ["transform", "x"], value: element.transform.x - (width - element.transform.width) / 2 },
-              { op: "field.set" as const, path: ["transform", "y"], value: element.transform.y - (height - element.transform.height) / 2 },
-              { op: "field.set" as const, path: ["transform", "width"], value: width },
-              { op: "field.set" as const, path: ["transform", "height"], value: height },
-            ],
-          }];
-        });
-        if (changes.length === 0) {
-          setCommandFeedback("Unlock the requested element before resizing it.");
-          return "rejected";
-        }
-        patchSceneElements(changes);
-        return "applied";
-      }
-      if (intent.type === "style") {
-        const changes = ids.flatMap((id) => {
-          const element = boardRef.current.elements[id];
-          return element && !sceneElementLockedForMutation(boardRef.current, element)
-            ? [{ elementId: id, patches: sceneElementColorPatches(element, intent.color) }]
-            : [];
-        });
-        if (changes.length === 0) {
-          setCommandFeedback("Unlock the requested element before styling it.");
-          return "rejected";
-        }
-        patchSceneElements(changes);
-        return "applied";
-      }
-      if (intent.type === "group") {
-        const members = ids.flatMap((id) => boardRef.current.elements[id] ? [boardRef.current.elements[id]!] : []);
-        if (
-          members.length === 0 ||
-          members.some((member) => sceneElementLockedForMutation(boardRef.current, member))
-        ) {
-          setCommandFeedback("Unlock the selected elements before grouping them.");
-          return "rejected";
-        }
-        const bounds = sceneElementUnionBounds(members, 48);
-        const section = commitSceneElement(createBoardSceneElement({
-          id: crypto.randomUUID(),
-          boardId: boardSessionIdRef.current,
-          kind: "section",
-          transform: { ...bounds, rotation: 0 },
-          memberIds: ids,
-          title: createRichTextDocument(intent.label ?? "Section"),
-          ...(accountUserId ? { creatorId: accountUserId } : {}),
-        }));
-        patchSceneElements(ids.map((memberId) => ({
-          elementId: memberId,
-          patches: [{ op: "field.set" as const, path: ["sectionId"], value: section.id }],
-        })), { recordHistory: false });
-        return "applied";
-      }
-      if (intent.type === "layout") {
-        const elements = ids.flatMap((id) => {
-          const element = boardRef.current.elements[id];
-          return element && !sceneElementLockedForMutation(boardRef.current, element)
-            ? [element]
-            : [];
-        });
-        if (elements.length === 0) {
-          setCommandFeedback("Unlock the selected elements before laying them out.");
-          return "rejected";
-        }
-        const placements = layoutSceneElements(elements, intent.direction);
-        patchSceneElements([...placements].flatMap(([id, point]) => {
-          const element = boardRef.current.elements[id];
-          return element ? [{
-            elementId: id,
-            patches: sceneElementMovePatches(
-              element,
-              point.x - element.transform.x,
-              point.y - element.transform.y,
-            ),
-          }] : [];
-        }));
-        return "applied";
-      }
-      return "unrecognized";
-    },
-    [
-      accountUserId,
-      commitSceneElement,
-      commitSceneElementsAsBatch,
-      createSceneElementAtPoint,
-      deleteSceneElementsAsBatch,
-      insertLinkAtPoint,
-      patchSceneElements,
-      requestMediaAtPoint,
-      selectSceneElements,
-    ],
+        };
+      },
+      frame: (bounds) => frameBoardBoundsRef.current?.(bounds),
+      requestMedia: requestMediaAtPoint,
+      insertLink: (point) => void insertLinkAtPoint(point),
+    }),
+    [commandViewCenter, insertLinkAtPoint, newElementId, requestMediaAtPoint, sceneMutations, selectSceneElements],
   );
 
   const prepareSceneFanIn = useCallback(
     (instruction: string, voiceTurnId?: string): IntentPreparationOutcome | null => {
-      const resolution = resolveExistingBoardFanIn(
-        instruction,
-        buildSceneFanInContext(boardRef.current, selectedElementIdsRef.current),
-      );
+      const resolution = resolveSceneFanIn(instruction, sceneIntentHost);
       if (resolution.status === "unrecognized") return null;
       if (resolution.status === "already_satisfied") {
         pendingSemanticClarificationRef.current = null;
@@ -3064,46 +2552,11 @@ export function AirboardPrototype({
           stepCount: 0,
         };
       }
-      const drafts = resolution.plan.actions.flatMap((action) => {
-        if (action.type !== "connect") return [];
-        const fromId = action.from.kind === "visible_label"
-          ? resolveSceneIntentTargetIds(
-              boardRef.current,
-              { kind: "visible_label", label: action.from.label },
-              selectedElementIdsRef.current,
-            )[0]
-          : undefined;
-        const toId = action.to.kind === "visible_label"
-          ? resolveSceneIntentTargetIds(
-              boardRef.current,
-              { kind: "visible_label", label: action.to.label },
-              selectedElementIdsRef.current,
-            )[0]
-          : undefined;
-        const from = fromId ? boardRef.current.elements[fromId] : null;
-        const to = toId ? boardRef.current.elements[toId] : null;
-        if (!from || !to || from.id === to.id) return [];
-        const fromCenter = elementCenter(from);
-        const toCenter = elementCenter(to);
-        const start = connectorAnchorPoint(from, "auto", toCenter);
-        const end = connectorAnchorPoint(to, "auto", fromCenter);
-        return [createBoardSceneElement({
-          id: crypto.randomUUID(),
-          boardId: boardSessionIdRef.current,
-          kind: "connector",
-          pathKind: "bent",
-          transform: boundsBetween(start, end),
-          start: { point: start, binding: { elementId: from.id, anchor: "auto" }, decoration: "none" },
-          end: { point: end, binding: { elementId: to.id, anchor: "auto" }, decoration: "solid_arrow" },
-          label: createRichTextDocument(action.label ?? ""),
-          ...(accountUserId ? { creatorId: accountUserId } : {}),
-        })];
-      });
-      if (drafts.length !== resolution.plan.actions.length || drafts.length === 0) return null;
+      const drafts = resolution.connectors;
       pendingSemanticClarificationRef.current = null;
       if (!voiceTurnId) setIntentCommandText("");
       setSpeechRecognitionStatus("command-recognized");
-      commitSceneElementsAsBatch(drafts, { select: false });
+      sceneMutations.commitElements(drafts, { select: false });
       setCommandFeedback(`Applied: Connect ${drafts.length} relationship${drafts.length === 1 ? "" : "s"}.`);
       appendCopilotActivity({
         source: voiceTurnId ? "Voice" : "Airo",
@@ -3119,7 +2572,7 @@ export function AirboardPrototype({
         stepCount: drafts.length,
       };
     },
-    [accountUserId, appendCopilotActivity, commitSceneElementsAsBatch],
+    [appendCopilotActivity, sceneIntentHost, sceneMutations],
   );
 
   /** Screen (canvas CSS px) → board coordinates through the live viewport. */
@@ -3421,13 +2874,15 @@ export function AirboardPrototype({
       }, 1000);
       if (!handle.hasAudio) {
         setRecordingNotice("Microphone unavailable — recording video only.");
+      } else if (isMicrophoneMuted()) {
+        setRecordingNotice("Airo is muted, but this recording still includes your microphone.");
       }
     } catch (error) {
       setRecordingNotice(
         error instanceof Error ? error.message : "Recording could not start.",
       );
     }
-  }, [screenUnderlayStatus]);
+  }, [isMicrophoneMuted, screenUnderlayStatus]);
 
   const stopStudioRecording = useCallback(async () => {
     const handle = recorderRef.current;
@@ -3606,6 +3061,7 @@ export function AirboardPrototype({
         if (result.handle.role !== "owner") onGuestEditingChangeRef.current?.(result.handle.allowParticipantDrawing);
         if (result.outcome === "joined") {
           boardRef.current = result.initialState;
+          liveDrawing.reset();
           sceneRedoStackRef.current = [];
           undoStackRef.current = [];
           setSelectedElementId(null);
@@ -4162,6 +3618,7 @@ export function AirboardPrototype({
         applyPendingIntentRef.current = null;
         voiceRouter.reset();
         voiceCoalescer.cancel();
+        liveDrawing.stop();
         semanticSpeculationRef.current?.invalidate();
         heldVoiceMetaRef.current = null;
         setVoiceGate(null);
@@ -4180,6 +3637,7 @@ export function AirboardPrototype({
     },
     [
       cancelObjectInteraction,
+      liveDrawing,
       voiceCoalescer,
       voiceRouter,
     ],
@@ -4884,9 +4342,41 @@ export function AirboardPrototype({
     activePointerIdRef.current = null;
   }, []);
 
+  const cancelPendingIntent = useCallback((message = "Cancelled the pending command.") => {
+    semanticIntentRequestIdRef.current += 1;
+    voiceCorrectionPendingRef.current = null;
+    pendingIntentRef.current = null;
+    setGhostElement(null);
+    setCommandFeedback(message);
+  }, []);
+
+  /**
+   * Undo pressed while a command is still a draft takes back the draft: the
+   * command never runs, and the last real change stays.
+   */
+  const takeBackDraft = useCallback(() => {
+    const taken = liveDrawing.dismiss();
+    if (!taken) return false;
+    if (taken.held) {
+      voiceCoalescer.cancel();
+      heldVoiceMetaRef.current = null;
+    }
+    // What was planned ahead was for the command that is gone, unless an
+    // earlier one is still held.
+    if (!taken.running && !voiceCoalescer.pending) semanticSpeculationRef.current?.invalidate();
+    // Only the command itself is cancelled, never another the AI is working on.
+    if (taken.running) cancelPendingIntent("Took that back.");
+    else setCommandFeedback("Took that back.");
+    setSpeechHeardText("");
+    setHeardCommandText("");
+    setSpeechRecognitionStatus("waiting");
+    return true;
+  }, [cancelPendingIntent, liveDrawing, voiceCoalescer]);
+
   const undoLastAction = useCallback(
     (source: UndoSource = "button", followUpInteractionId?: string) => {
       setUndoToast(null);
+      if ((source === "button" || source === "keyboard") && takeBackDraft()) return;
       const action = undoStackRef.current.pop();
       if (!action) {
         setCommandFeedback("There is nothing to undo yet.");
@@ -4990,10 +4480,15 @@ export function AirboardPrototype({
       }
 
       if (action.type === "diagram") {
-        const result = applyDiagramUndo(boardRef.current, {
-          undoEvents: action.undoEvents,
-        });
+        // Fresh event ids, as for a redo: after undo, redo, undo the same ids
+        // would come round again, and peers skip an event they have seen.
+        const result = applyDiagramUndo(
+          boardRef.current,
+          { undoEvents: action.undoEvents },
+          diagramCommandContext(boardSessionIdRef.current),
+        );
         boardRef.current = result.state;
+        setSceneRenderVersion((version) => version + 1);
         appendBoundedBoardEvents(boardEventLogRef.current, result.events);
         // The undo changes the saved board too, not only the live session.
         schedulePersistentSnapshot(result.state);
@@ -5039,6 +4534,7 @@ export function AirboardPrototype({
       render,
       reportVoiceTrace,
       selectSceneElements,
+      takeBackDraft,
     ],
   );
 
@@ -5054,6 +4550,7 @@ export function AirboardPrototype({
         diagramCommandContext(boardSessionIdRef.current),
       );
       boardRef.current = result.state;
+      setSceneRenderVersion((version) => version + 1);
       appendBoundedBoardEvents(boardEventLogRef.current, result.events);
       schedulePersistentSnapshot(result.state);
       if (result.events.length > 0) boardSyncRef.current?.publish(result.events);
@@ -5150,14 +4647,6 @@ export function AirboardPrototype({
     setCommandFeedback("Redid the last scene change.");
   }, [applyLocalEvent, applySceneElementLifecycle, refreshRealtimeSpeechKeyterms, render, schedulePersistentSnapshot, selectSceneElements]);
 
-  const cancelPendingIntent = useCallback((message = "Cancelled the pending command.") => {
-    semanticIntentRequestIdRef.current += 1;
-    voiceCorrectionPendingRef.current = null;
-    pendingIntentRef.current = null;
-    setGhostElement(null);
-    setCommandFeedback(message);
-  }, []);
-
   /**
    * Selects what a command left selected. An empty or stale list (an id that
    * is no longer on the board) leaves the current selection as it is.
@@ -5200,69 +4689,52 @@ export function AirboardPrototype({
       }
 
       const baseState = boardRef.current;
-      const canvasRect = canvasRef.current?.getBoundingClientRect();
-      const pointer =
-        lastGesturePointerRef.current ??
-        toBoardPoint({
-          x: (canvasRect?.width ?? 900) / 2,
-          y: (canvasRect?.height ?? 600) / 2,
-        });
-      let previewState = baseState;
-      let workingSelectionIds = currentSemanticSelectionIds().filter(
-        (id) => isActiveElement(previewState, id),
-      );
-      let workingPrimarySelectionId = workingSelectionIds[workingSelectionIds.length - 1] ?? null;
-      let commands: DiagramCommand[] = [];
-      let alreadySatisfied = false;
+      const draft = commandDraftRef.current;
+      const view = draft?.env ?? visibleBoardWindow();
+      const pointer = (draft ? draft.env.pointer : lastGesturePointerRef.current) ?? {
+        x: view.viewOrigin.x + view.canvasWidth / 2,
+        y: view.viewOrigin.y + view.canvasHeight / 2,
+      };
 
       try {
-        for (const step of parsedSteps) {
-          const resolved = resolveIntentOperation(step.command, {
-            boardState: previewState,
+        const plan = planParsedIntent(
+          parsedSteps,
+          {
+            boardState: baseState,
             pointer,
-            canvasWidth: (canvasRect?.width ?? 900) / boardViewportRef.current.scale,
-            canvasHeight: (canvasRect?.height ?? 600) / boardViewportRef.current.scale,
-            viewOrigin: toBoardPoint({ x: 0, y: 0 }),
-            selectionIds: workingSelectionIds,
-            primarySelectionId: workingPrimarySelectionId,
+            canvasWidth: view.canvasWidth,
+            canvasHeight: view.canvasHeight,
+            viewOrigin: view.viewOrigin,
+            selectionIds: currentSemanticSelectionIds(),
+            primarySelectionId: null,
             strokeColor,
-          });
-          if ("error" in resolved) {
-            if (voiceTurnId) {
-              reportVoiceTrace(voiceTurnId, "grounding", {
-                status: "rejected",
-                source,
-                stepKind: step.command.kind,
-              });
-              reportVoiceTrace(voiceTurnId, "action_failed", {
-                phase: "grounding",
-                stepKind: step.command.kind,
-                message: resolved.error,
-              });
-            }
-            cancelPendingIntent(`Plan could not be resolved: ${resolved.error}`);
-            return "rejected";
+            newId: newElementId,
+          },
+          () => diagramCommandContext(boardSessionIdRef.current),
+        );
+        if (plan.status === "unresolved") {
+          if (voiceTurnId) {
+            reportVoiceTrace(voiceTurnId, "grounding", {
+              status: "rejected",
+              source,
+              stepKind: plan.stepKind,
+            });
+            reportVoiceTrace(voiceTurnId, "action_failed", {
+              phase: "grounding",
+              stepKind: plan.stepKind,
+              message: plan.reason,
+            });
           }
-          if (commands.length + resolved.commands.length > 30) {
-            cancelPendingIntent(
-              "That plan expands to too many board changes. Split it into two requests.",
-            );
-            return "rejected";
-          }
-
-          for (const command of resolved.commands) {
-            previewState = applyDiagramCommand(previewState, command, diagramCommandContext(boardSessionIdRef.current)).state;
-          }
-          commands = [...commands, ...resolved.commands];
-          alreadySatisfied = alreadySatisfied || resolved.alreadySatisfied === true;
-          if (resolved.selectionAfter) {
-            workingSelectionIds = resolved.selectionAfter.filter(
-              (id) => isActiveElement(previewState, id),
-            );
-            workingPrimarySelectionId =
-              workingSelectionIds[workingSelectionIds.length - 1] ?? null;
-          }
+          cancelPendingIntent(`Plan could not be resolved: ${plan.reason}`);
+          return "rejected";
         }
+        if (plan.status === "too_large") {
+          cancelPendingIntent(
+            "That plan expands to too many board changes. Split it into two requests.",
+          );
+          return "rejected";
+        }
+        const { commands, alreadySatisfied, selectionIds: workingSelectionIds } = plan;
 
         if (voiceTurnId) {
           reportVoiceTrace(voiceTurnId, "grounding", {
@@ -5274,7 +4746,7 @@ export function AirboardPrototype({
           });
         }
         if (commands.length === 0 && alreadySatisfied) {
-          applyIntentSelection(workingSelectionIds, workingPrimarySelectionId);
+          applyIntentSelection(workingSelectionIds, workingSelectionIds.at(-1) ?? null);
           setCommandFeedback("That line is already attached to those objects.");
           if (!voiceTurnId) setIntentCommandText("");
           if (voiceTurnId) {
@@ -5346,7 +4818,8 @@ export function AirboardPrototype({
       cancelPendingIntent,
       reportVoiceTrace,
       strokeColor,
-      toBoardPoint,
+      newElementId,
+      visibleBoardWindow,
     ],
   );
 
@@ -5384,16 +4857,14 @@ export function AirboardPrototype({
       }
 
       const baseState = executionSnapshot?.boardState ?? boardRef.current;
-      const canvasRect = canvasRef.current?.getBoundingClientRect();
-      const viewScale = boardViewportRef.current.scale;
-      const canvasWidth =
-        executionSnapshot?.canvasWidth ?? (canvasRect?.width ?? 900) / viewScale;
-      const canvasHeight =
-        executionSnapshot?.canvasHeight ?? (canvasRect?.height ?? 600) / viewScale;
-      const viewOrigin = executionSnapshot?.viewOrigin ?? toBoardPoint({ x: 0, y: 0 });
+      const draft = commandDraftRef.current;
+      const { canvasWidth, canvasHeight, viewOrigin } =
+        executionSnapshot ?? draft?.env ?? visibleBoardWindow();
       const actualPointer = executionSnapshot
         ? executionSnapshot.pointer
-        : lastGesturePointerRef.current;
+        : draft
+          ? draft.env.pointer
+          : lastGesturePointerRef.current;
       const pointer = actualPointer ?? {
         x: viewOrigin.x + canvasWidth / 2,
         y: viewOrigin.y + canvasHeight / 2,
@@ -5430,6 +4901,7 @@ export function AirboardPrototype({
               : {}),
             primarySelectionId: referencePrimarySelectionId,
             strokeColor,
+            newId: executionSnapshot?.newId ?? newElementId,
           },
           applyCommand: (state, command) =>
             applyDiagramCommand(state, command, diagramCommandContext(boardSessionIdRef.current)),
@@ -5565,8 +5037,9 @@ export function AirboardPrototype({
       currentSemanticSelectionIds,
       reportVoiceTrace,
       strokeColor,
-      toBoardPoint,
       undoLastAction,
+      newElementId,
+      visibleBoardWindow,
     ],
   );
 
@@ -5666,9 +5139,6 @@ export function AirboardPrototype({
   );
 
   useEffect(() => {
-    executeSceneIntentRef.current = executeSceneIntent;
-  }, [executeSceneIntent]);
-  useEffect(() => {
     undoRedoRef.current = {
       undo: (count) => {
         for (let index = 0; index < count; index += 1) undoLastAction("semantic");
@@ -5693,6 +5163,7 @@ export function AirboardPrototype({
       // planner generation between its start and this command (a cancel, a
       // typed command, a hidden board). Stages below may bump it themselves.
       const entryGeneration = semanticIntentRequestIdRef.current;
+      const draft = commandDraftRef.current;
       const visibilityIntent = parseDiagramVisibilityIntent(instruction);
       if (visibilityIntent || !diagramVisibleRef.current) {
         pendingSemanticClarificationRef.current = null;
@@ -5708,7 +5179,7 @@ export function AirboardPrototype({
       if (sceneFanIn) return sceneFanIn;
       const sceneIntent = parseBoardSceneIntent(instruction);
       const sceneExecution = sceneIntent
-        ? executeSceneIntent(sceneIntent)
+        ? executeSceneIntent(sceneIntent, sceneIntentHost)
         : "unrecognized";
       // A short command the fast rules couldn't apply (usually a name they
       // can't find among toolbar shapes, such as one Airo drew) goes on to
@@ -5724,7 +5195,7 @@ export function AirboardPrototype({
             title: "Board updated",
             // Undo, redo and view changes aren't themselves offered for undo.
             undoable: !["undo", "redo", "zoom_to_fit", "focus"].includes(sceneIntent.type),
-            detail: instruction,
+            detail: voiceTurnId ? wordsToShow(instruction) : instruction,
             tone: "success",
           });
         }
@@ -5917,7 +5388,7 @@ export function AirboardPrototype({
         : lastGesturePointerRef.current
           ? { ...lastGesturePointerRef.current }
           : null;
-      const requestCanvasRect = canvasRef.current?.getBoundingClientRect();
+      const { canvasWidth, canvasHeight, viewOrigin } = draft?.env ?? visibleBoardWindow();
       const executionSnapshot: SemanticExecutionSnapshot = {
         boardState: requestBoardState,
         selectionIds: requestSelectionIds,
@@ -5925,9 +5396,10 @@ export function AirboardPrototype({
         requestSelectionIds: [...requestSelectionIds],
         primarySelectionId: requestSelectionIds[requestSelectionIds.length - 1] ?? null,
         pointer: requestPointer,
-        canvasWidth: (requestCanvasRect?.width ?? 900) / boardViewportRef.current.scale,
-        canvasHeight: (requestCanvasRect?.height ?? 600) / boardViewportRef.current.scale,
-        viewOrigin: toBoardPoint({ x: 0, y: 0 }),
+        canvasWidth,
+        canvasHeight,
+        viewOrigin,
+        newId: draft?.ids(),
       };
 
       const semanticModel =
@@ -5969,9 +5441,14 @@ export function AirboardPrototype({
       const requestId = semanticIntentRequestIdRef.current + 1;
       semanticIntentRequestIdRef.current = requestId;
       setSpeechRecognitionStatus("interpreting");
-      setCommandFeedback(
-        `Understanding “${truncateSpeechTranscript(instruction)}” with ${semanticConfig.provider ?? "AI"} / ${semanticModel ?? "semantic model"}…`,
-      );
+      // Typed: the words over the board would be an earlier spoken command.
+      if (!voiceTurnId) setHeardCommandText("");
+      const shown = !voiceTurnId
+        ? instruction
+        : voiceAddressedByRef.current?.addressedBy
+          ? wordsToShow(instruction)
+          : "";
+      setCommandFeedback(shown ? `Working on “${truncateSpeechTranscript(shown)}”…` : "Working on that…");
       if (voiceTurnId) {
         reportVoiceTrace(voiceTurnId, "semantic_request", {
           transcript: instruction,
@@ -6128,6 +5605,7 @@ export function AirboardPrototype({
             preparedText: instruction,
             source: "semantic",
             stepCount: 0,
+            forTheBoard: plan.issueCode !== "not_board_command",
           };
         }
 
@@ -6184,7 +5662,7 @@ export function AirboardPrototype({
           setCommandFeedback(
             caught instanceof Error
               ? caught.message
-              : "Airo's semantic command interpreter is temporarily unavailable.",
+              : "Airo can't work that out right now. Try again in a moment.",
           );
         }
         return {
@@ -6192,6 +5670,7 @@ export function AirboardPrototype({
           preparedText: instruction,
           source: "semantic",
           stepCount: 0,
+          saysWhatToDo: true,
         };
       } finally {
         semanticPlannerInFlightRef.current -= 1;
@@ -6201,13 +5680,13 @@ export function AirboardPrototype({
       currentSemanticSelectionIds,
       appendCopilotActivity,
       effectiveAccessToken,
-      executeSceneIntent,
+      sceneIntentHost,
       prepareIntentCommand,
       prepareSceneFanIn,
       prepareSemanticActionPlan,
       reportAttributedVoiceFollowUp,
       reportVoiceTrace,
-      toBoardPoint,
+      visibleBoardWindow,
     ],
   );
 
@@ -6234,6 +5713,12 @@ export function AirboardPrototype({
         detail: instruction,
         tone: "neutral",
       });
+      const microphoneChange = microphoneCommand(instruction);
+      if (microphoneChange) {
+        setIntentCommandText("");
+        setMicrophoneMutedRef.current?.(microphoneChange === "mute");
+        return;
+      }
       prepareIntentCommandWithSemantic(instruction)
         .then((outcome) => {
           if (outcome.result === "rejected") {
@@ -6320,6 +5805,7 @@ export function AirboardPrototype({
         });
       }
       boardRef.current = nextState;
+      setSceneRenderVersion((version) => version + 1);
       // Compound and Airo commands apply as one batch, outside applyLocalEvent,
       // so they schedule the save themselves.
       schedulePersistentSnapshot(nextState);
@@ -6394,14 +5880,41 @@ export function AirboardPrototype({
     };
   }, [applyPendingIntent]);
 
+  /** The hand's (or mouse's) recent pointing, with the shape under it. */
+  const currentPointing = useCallback((): SpeechPointing | null => {
+    // The hand first: its recorder knows which shape it is over.
+    const hand = resolveHandPointing(handPointingSnapshotRef.current, {
+      now: Date.now(),
+      maxAgeMs: SPEECH_POINTING_MAX_AGE_MS,
+    });
+    if (hand.here) {
+      return { at: Date.now(), point: hand.here, targetId: hand.targetIds.at(-1) ?? null };
+    }
+    const point = lastGesturePointerRef.current;
+    if (!point || Date.now() - lastGesturePointerAtRef.current > SPEECH_POINTING_MAX_AGE_MS) return null;
+    const target = findSceneElementAtPoint(boardRef.current, point);
+    return { at: Date.now(), point: { ...point }, targetId: target?.id ?? null };
+  }, []);
+  currentPointingRef.current = currentPointing;
+  /** Called on the first sound of a new utterance. */
+  const captureSpeechStartPointing = useCallback(() => {
+    speechStartPointingRef.current = currentPointing();
+  }, [currentPointing]);
+
+  /** Names a stretch of speech; turn numbers restart with every stream. */
+  const voiceTurnName = useCallback(
+    (stream: string, turnIndex: number | undefined) =>
+      `${stream}:${turnIndex ?? `after-${finalsHeardRef.current}`}`,
+    [],
+  );
+
   /**
    * "here", "this" and "that": what was pointed at when speech began, the
    * shapes the hand visited while speaking ("this", then "that"), and what is
    * pointed at now. Read once, when the command is routed.
    */
-  const captureVoiceReference = useCallback((): VoiceReference => {
+  const peekVoiceReference = useCallback((): VoiceReference => {
     const started = speechStartPointingRef.current;
-    speechStartPointingRef.current = null;
     const now = currentPointingRef.current?.() ?? null;
     const visited = resolveHandPointing(handPointingSnapshotRef.current, {
       now: Date.now(),
@@ -6415,6 +5928,12 @@ export function AirboardPrototype({
       ].slice(-2),
     };
   }, []);
+  peekVoiceReferenceRef.current = peekVoiceReference;
+  const captureVoiceReference = useCallback((): VoiceReference => {
+    const reference = peekVoiceReference();
+    speechStartPointingRef.current = null;
+    return reference;
+  }, [peekVoiceReference]);
 
   const queueVoiceCommand = useCallback((command: string, traceContext?: VoiceCommandTraceContext) => {
     const voiceTurnId = traceContext?.voiceTurnId;
@@ -6424,6 +5943,12 @@ export function AirboardPrototype({
       traceContext?.wakePhrase,
     );
     const intentKey = createInteractionIntentKey(command);
+    const draftKey = traceContext?.draftKey;
+    const takenBack = () => {
+      if (!draftKey || !liveDrawing.isDismissed(draftKey)) return false;
+      if (voiceTurnId) reportVoiceTrace(voiceTurnId, "turn_completed", { outcome: "taken_back" });
+      return true;
+    };
     if (traceContext) {
       reportVoiceTrace(traceContext.voiceTurnId, "capture_metadata", {
         engine: traceContext.engine,
@@ -6446,7 +5971,12 @@ export function AirboardPrototype({
     wakeCommandQueuePendingRef.current += 1;
     wakeCommandQueueRef.current = wakeCommandQueueRef.current
       .then(async () => {
-        const instruction = command.trim();
+        const heard = command.trim();
+        const instruction = heardVoiceCommand(heard);
+        // The panel is on the presented tab. Said without "Airo", these words
+        // may be the room's, so they aren't repeated unless they changed the board.
+        const shown = addressedBy ? wordsToShow(heard) : "";
+        if (takenBack()) return;
         if (voiceTurnId) {
           reportAttributedVoiceFollowUp("retry", voiceTurnId, intentKey);
           if (isExplicitInteractionCorrection(instruction)) {
@@ -6456,20 +5986,22 @@ export function AirboardPrototype({
         appendCopilotActivity({
           source: "Voice",
           title: "Final transcript",
-          detail: traceContext?.transcript?.trim() || instruction,
+          // Not the whole transcript, which can hold what was said before "Airo".
+          detail: shown || "Said without “Airo”, right after a command or question.",
           tone: "neutral",
         });
         voiceCorrectionPendingRef.current = null;
         // What Airo heard is shown as status, never put in the typing box:
         // a voice command is not a draft waiting for Send.
-        setSpeechHeardText(instruction);
+        setSpeechHeardText(shown);
+        setHeardCommandText(shown);
         setSpeechRecognitionStatus("interpreting");
-        setCommandFeedback(`Working on “${truncateSpeechTranscript(instruction)}”…`);
+        setCommandFeedback(shown ? `Working on “${truncateSpeechTranscript(shown)}”…` : "Working on that…");
         playAiroCue("heard");
         appendCopilotActivity({
           source: "Airo",
           title: "Understanding command",
-          detail: instruction,
+          detail: shown ? wordsToShow(instruction) : "Checking whether it was for the board.",
           tone: "active",
         });
         voiceAddressedByRef.current = { addressedBy };
@@ -6477,15 +6009,22 @@ export function AirboardPrototype({
         // A voice edit while the hand holds a v2 element applies after the grab.
         settleHandSceneMove();
         let outcome: IntentPreparationOutcome;
+        const draft = draftKey ? liveDrawing.start(draftKey) : null;
+        commandDraftRef.current = draft && { ...draft, newId: draft.ids() };
+        paintedWithoutDraftsRef.current = false;
         try {
+          const preparing = prepareIntentCommandWithSemanticRef.current?.(instruction, voiceTurnId);
+          commandDraftRef.current = null;
+          if (paintedWithoutDraftsRef.current) renderRef.current();
           outcome =
-            (await prepareIntentCommandWithSemanticRef.current?.(instruction, voiceTurnId)) ?? {
+            (await preparing) ?? {
               result: "rejected" as const,
               preparedText: instruction,
               source: "deterministic" as const,
               stepCount: 0,
             };
         } finally {
+          commandDraftRef.current = null;
           voiceReferenceRef.current = null;
           voiceAddressedByRef.current = null;
           // A speculation for this turn that the preparer did not use (a
@@ -6495,6 +6034,28 @@ export function AirboardPrototype({
             speculation.invalidate();
           }
         }
+        if (takenBack()) return;
+        /** The draft makes way for the result in the frame that shows it. */
+        const closeCommand = () => {
+          const times = draftKey ? liveDrawing.settle(draftKey, instruction) : null;
+          const spokenAt = traceContext?.lastWordEndedAt;
+          if (!voiceTurnId || spokenAt === undefined) return;
+          const closedAt = Date.now();
+          const applied = outcome.result === "applied" || outcome.result === "previewed";
+          const sinceLastWord = (at: number | null | undefined) =>
+            applied ? Math.round((at ?? closedAt) - spokenAt) : null;
+          reportVoiceTrace(voiceTurnId, "turn_timing", {
+            lastWordToFirstDrawMs: sinceLastWord(times?.firstDrawnAt),
+            lastWordToRightMs: sinceLastWord(times?.rightAt),
+            lastWordToClosedMs: Math.round(closedAt - spokenAt),
+            liveDrawing: draftKey !== undefined,
+            result: outcome.result,
+            source: outcome.source,
+            trigger: traceContext?.trigger,
+          });
+        };
+        // A plan from the AI lands on the next animation frame.
+        if (outcome.result !== "previewed") closeCommand();
         // Commands commit instantly inside the preparer — there is no pending
         // plan to confirm and no "did you mean?" prompt. Airo applies its best
         // interpretation automatically; a turn that produced nothing to apply
@@ -6522,6 +6083,7 @@ export function AirboardPrototype({
         }
         // Let the preparer's own status line render, then read it back.
         await nextAnimationFrame();
+        if (outcome.result === "previewed") closeCommand();
         if (outcome.result === "rejected") {
           const question = pendingSemanticClarificationRef.current?.request.question;
           if (question) {
@@ -6530,13 +6092,17 @@ export function AirboardPrototype({
             showAiroNotice({ tone: "question", detail: question });
             playAiroCue("question");
           } else {
-            const reason = commandFeedbackRef.current;
-            showAiroNotice({
-              tone: "warning",
-              detail: reason && !reason.startsWith("Working on")
-                ? `${reason} Say it again in other words.`
-                : "Didn't get that. Say it again in other words.",
-            });
+            const status = commandFeedbackRef.current;
+            const reason = status.startsWith("Working on") ? "" : status;
+            const detail =
+              reason && (outcome.saysWhatToDo || !diagramVisibleRef.current)
+                ? reason
+                : addressedBy || outcome.forTheBoard
+                  ? `${reason || "Didn't get that."} Say it again in other words.`
+                  : "Didn't get that. If it was for Airo, start with “Airo” and say it again.";
+            // The reason can quote what was said.
+            if (!addressedBy && !outcome.forTheBoard) setCommandFeedback(detail);
+            showAiroNotice({ tone: "warning", detail });
             playAiroCue("failed");
           }
           appendCopilotActivity({
@@ -6547,6 +6113,7 @@ export function AirboardPrototype({
           });
         } else {
           playAiroCue("applied");
+          if (!shown) setSpeechHeardText(wordsToShow(heard));
         }
         // The follow-up window counts from the visible result, and only a
         // command that worked opens it.
@@ -6582,11 +6149,12 @@ export function AirboardPrototype({
         });
       })
       .finally(() => {
+        if (draftKey) liveDrawing.settle(draftKey, "");
         wakeCommandQueuePendingRef.current -= 1;
         // A command held while this one ran can now plan ahead.
         if (wakeCommandQueuePendingRef.current === 0) speculateHeldVoiceCommandRef.current?.();
       });
-  }, [appendCopilotActivity, captureVoiceReference, reportAttributedVoiceFollowUp, reportVoiceTrace, settleHandSceneMove, showAiroNotice, voiceRouter]);
+  }, [appendCopilotActivity, captureVoiceReference, liveDrawing, reportAttributedVoiceFollowUp, reportVoiceTrace, settleHandSceneMove, showAiroNotice, voiceRouter]);
 
   /** Mirrors the router's gate state into the pill UI. */
   const syncVoiceGateUi = useCallback(() => {
@@ -6607,19 +6175,27 @@ export function AirboardPrototype({
   }, [voiceRouter]);
 
   /**
-   * The panel is on the presented tab, so it only ever shows speech meant for
-   * Airo: a gate is open, the wake word was said, or a follow-up is expected.
-   * Everything else in the room stays off screen.
+   * The panel and the board are on the presented tab, so only the command
+   * itself ever shows there: never what was said around it, before Airo's name
+   * or after. An answer or a follow-up needs no "Airo", so it could be anything
+   * said in the room; see `queueVoiceCommand`.
    */
   const showHeardSpeech = useCallback(
     (transcript: string) => {
-      const addressed =
-        voiceRouter.snapshot !== null ||
-        voiceRouter.expectsFollowUp?.() === true ||
-        classifyBrowserWakeTranscript(transcript).wakeDetected;
-      setSpeechHeardText(addressed ? transcript : "");
+      const heard = (decisions: readonly { command: string; channel: string }[]) =>
+        decisions
+          .filter(({ channel }) => channel !== "answer" && channel !== "follow-up")
+          .map(({ command }) => wordsToShow(command, { finished: false }))
+          .join(". ");
+      const peeked = voiceRouter.peek(transcript);
+      setSpeechHeardText(heard(peeked));
+      if (!liveDrawingOnRef.current) return;
+      const { decisions, mayJoin } = liveDrawing.stillMeant(peeked);
+      const joins =
+        mayJoin && voiceCoalescer.previewContinuation(transcript, decisions[0] ?? null) !== null;
+      setHeardCommandText(decisions.length > 0 ? heard(decisions) : joins ? wordsToShow(transcript) : "");
     },
-    [voiceRouter],
+    [liveDrawing, voiceCoalescer, voiceRouter],
   );
 
   const openVoiceGate = useCallback(
@@ -6627,29 +6203,35 @@ export function AirboardPrototype({
       voiceRouter.openGate(gate);
       voiceCoalescer.setGateOpen(true);
       syncVoiceGateUi();
-      const micArmed = Boolean(speechSessionRef.current);
       // Only the tab in use wakes: a second visible window sees the same palm.
-      if (!micArmed && voiceDroppedRef.current && voiceOwnerRef.current && startVoiceCommandRef.current) {
+      if (
+        !speechSessionRef.current &&
+        voiceEndRef.current?.wakeable &&
+        voiceOwnerRef.current &&
+        startVoiceCommandRef.current
+      ) {
         // Voice paused or dropped on its own; an open palm means the person
         // wants to talk, so wake it. The gate stays open for the command.
         startVoiceCommandRef.current();
         setCommandFeedback("Waking Airo's voice… speak once it's listening.");
         return;
       }
+      const microphone = microphoneRef.current;
+      const hears = microphone?.kind === "listening";
       if (gate.mode === "ptt") {
         setCommandFeedback(
-          micArmed
+          hears
             ? "Open palm recognized — speak a board command, then relax your hand."
-            : `Open palm recognized, but Airo's voice is off: ${voiceOffReasonRef.current}`,
+            : `Open palm recognized. ${microphone?.detail ?? ""}`,
         );
         return;
       }
       const label =
         (gate.strokeId && boardTargetLabel(boardRef.current, gate.strokeId)) || "this object";
       setCommandFeedback(
-        micArmed
+        hears
           ? `Editing “${label}”: say “rename to …”, “delete”, “duplicate”, or “connect to …”.`
-          : `Holding “${label}”, but Airo's voice is off: ${voiceOffReasonRef.current}`,
+          : `Holding “${label}”. ${microphone?.detail ?? ""}`,
       );
     },
     [syncVoiceGateUi, voiceCoalescer, voiceRouter],
@@ -6738,6 +6320,9 @@ export function AirboardPrototype({
         confidence: metadata.confidence,
         turnIndex: metadata.turnIndex,
         reference: metadata.reference,
+        draftKey: metadata.draftKey,
+        lastWordEndedAt: metadata.lastWordEndedAt,
+        trigger: metadata.trigger,
       });
     },
     [queueVoiceCommand, reportVoiceTrace],
@@ -6745,24 +6330,27 @@ export function AirboardPrototype({
   runVoiceDecisionRef.current = runVoiceDecision;
 
   /**
-   * Starts the planner call for the held voice command while the coalescer
-   * still waits for a possible continuation (see semanticSpeculation.ts).
-   * It only predicts; nothing here touches the board. It speculates only
-   * when no other voice command or planner call is running, and only for a
-   * command every fast rule would pass to the planner. The command's own run
-   * later builds its request as usual and uses this answer only when the two
-   * requests are identical.
+   * Starts the planner call for a voice command that has not run yet (see
+   * semanticSpeculation.ts). It only predicts; nothing here touches the
+   * board, though live drawing may show the answer as a draft. It speculates
+   * only when no other voice command or planner call is running, and only for
+   * a command every fast rule would pass to the planner. The command's own
+   * run later builds its request as usual and uses this answer only when the
+   * two requests are identical.
    */
-  speculateHeldVoiceCommandRef.current = () => {
-    const decision = voiceCoalescer.pending;
-    const metadata = heldVoiceMetaRef.current;
-    const voiceTurnId = metadata?.voiceTurnId;
-    const reference = metadata?.reference;
-    if (!decision || !voiceTurnId || !reference) return;
+  const speculateVoiceCommand = (spoken: {
+    command: string;
+    voiceTurnId: string;
+    wakePhrase: string;
+    reference: VoiceReference;
+    draftKey?: string | undefined;
+  }) => {
+    const { voiceTurnId, reference, draftKey } = spoken;
     if (wakeCommandQueuePendingRef.current > 0 || semanticPlannerInFlightRef.current > 0) return;
     const semanticConfig = semanticIntentConfigRef.current;
     if (!semanticConfig?.available || !diagramVisibleRef.current) return;
-    const instruction = decision.command.trim();
+    const instruction = spoken.command.trim();
+    if (microphoneCommand(instruction)) return;
     const parserIssue = predictSemanticPlannerIssue(
       instruction,
       boardRef.current,
@@ -6790,14 +6378,27 @@ export function AirboardPrototype({
         ? pendingClarificationRecord.request
         : undefined,
       model: semanticModel,
-      addressedBy: voiceAddressedBy(decision.wakePhrase),
+      addressedBy: voiceAddressedBy(spoken.wakePhrase),
     });
     const started = semanticSpeculationRef.current!.start({
       key: semanticSpeculationKey(voiceTurnId, instruction),
       generation: semanticIntentRequestIdRef.current,
       fingerprint: semanticRequestFingerprint(request),
       clarification: pendingClarificationIsCurrent ? pendingClarificationRecord : null,
-      run: (signal) => resolveSemanticIntent({ ...request, signal }),
+      run: (signal) => {
+        const answer = resolveSemanticIntent({ ...request, signal });
+        if (draftKey) {
+          answer.then(
+            ({ outcome, plan }) => {
+              if (outcome !== "already_satisfied" && plan?.status === "resolved") {
+                activeLiveDrawing()?.showPlan(draftKey, instruction, plan);
+              }
+            },
+            () => undefined,
+          );
+        }
+        return answer;
+      },
     });
     if (started) {
       reportVoiceTrace(voiceTurnId, "semantic_request", {
@@ -6808,6 +6409,53 @@ export function AirboardPrototype({
       });
     }
   };
+  /** For the held command, while the coalescer waits for a continuation. */
+  speculateHeldVoiceCommandRef.current = () => {
+    const decision = voiceCoalescer.pending;
+    const { voiceTurnId, reference, draftKey } = heldVoiceMetaRef.current ?? {};
+    if (!decision || !voiceTurnId || !reference) return;
+    speculateVoiceCommand({
+      command: heardVoiceCommand(decision.command),
+      voiceTurnId,
+      wakePhrase: decision.wakePhrase,
+      reference,
+      draftKey,
+    });
+  };
+  /** For the sentence being spoken, once it seems complete. */
+  planSpokenSentenceRef.current = () => {
+    const sentence = activeLiveDrawing()?.settledSentence();
+    const voiceTurnId = voiceCaptureInteractionIdRef.current;
+    if (!sentence || !voiceTurnId || voiceCoalescer.pending) return;
+    if (plannedAheadRef.current.voiceTurnId !== voiceTurnId) {
+      plannedAheadRef.current = { voiceTurnId, commands: [] };
+    }
+    const { commands } = plannedAheadRef.current;
+    if (commands.length >= MAX_PLANS_WHILE_SPEAKING || commands.includes(sentence.command)) return;
+    commands.push(sentence.command);
+    speculateVoiceCommand({
+      command: sentence.command,
+      voiceTurnId,
+      wakePhrase: sentence.wakePhrase,
+      reference: peekVoiceReference(),
+      draftKey: sentence.key,
+    });
+  };
+
+  /** More words joined the held command: it ends when they do. */
+  const extendHeldVoiceCommand = useCallback(
+    (added: Pick<VoiceDecisionMetadata, "draftKey" | "lastWordEndedAt" | "trigger">) => {
+      const held = heldVoiceMetaRef.current;
+      const command = voiceCoalescer.pending?.command;
+      if (!held || command === undefined) return;
+      held.lastWordEndedAt = added.lastWordEndedAt;
+      held.trigger = added.trigger;
+      // Live drawing may have been switched on since the first words.
+      held.draftKey ??= added.draftKey;
+      if (held.draftKey) liveDrawing.hold(held.draftKey, command, added.draftKey);
+    },
+    [liveDrawing, voiceCoalescer],
+  );
 
   /**
    * Every routed command passes through the coalescer, which holds it for a
@@ -6816,6 +6464,11 @@ export function AirboardPrototype({
    */
   const dispatchVoiceDecision = useCallback(
     (decision: VoiceRouteDecision, metadata: VoiceDecisionMetadata) => {
+      if (microphoneCommand(decision.command) === "mute") {
+        if (metadata.draftKey) liveDrawing.settle(metadata.draftKey, "");
+        setMicrophoneMutedRef.current?.(true);
+        return;
+      }
       const withReference: VoiceDecisionMetadata = {
         ...metadata,
         reference: metadata.reference ?? captureVoiceReference(),
@@ -6823,14 +6476,21 @@ export function AirboardPrototype({
       // Nothing held means no metadata either (a cancel may have dropped the
       // held command), so a stale record never labels this one.
       if (!voiceCoalescer.pending) heldVoiceMetaRef.current = null;
+      const heldBefore = heldVoiceMetaRef.current;
       incomingVoiceMetaRef.current = withReference;
       voiceCoalescer.push(decision);
       incomingVoiceMetaRef.current = null;
-      if (voiceCoalescer.pending && !heldVoiceMetaRef.current) {
+      if (!voiceCoalescer.pending) return;
+      if (heldBefore && heldVoiceMetaRef.current === heldBefore) {
+        extendHeldVoiceCommand(withReference);
+      } else {
         heldVoiceMetaRef.current = withReference;
+        if (withReference.draftKey) {
+          liveDrawing.hold(withReference.draftKey, voiceCoalescer.pending.command);
+        }
       }
     },
-    [captureVoiceReference, voiceCoalescer],
+    [captureVoiceReference, extendHeldVoiceCommand, liveDrawing, voiceCoalescer],
   );
 
   /**
@@ -6848,8 +6508,15 @@ export function AirboardPrototype({
         model?: string | undefined;
         confidence?: number | undefined;
         turnIndex?: number | undefined;
+        /** Names the stretch of speech, as in noteVoiceInterim. */
+        turn?: string | undefined;
+        lastWordEndedAt?: number | undefined;
+        trigger?: string | undefined;
       },
     ): { routed: boolean; wakeDetected: boolean; voiceTurnId: string } => {
+      const { turn = voiceTurnName("", undefined), ...decisionMetadata } = metadata;
+      lastFinalTurnRef.current = turn;
+      finalsHeardRef.current += 1;
       const voiceTurnId =
         metadata.voiceTurnId ??
         voiceCaptureInteractionIdRef.current ??
@@ -6863,13 +6530,28 @@ export function AirboardPrototype({
       });
       const { decisions, wakeDetected } = voiceRouter.handleFinalTranscript(transcript);
       syncVoiceGateUi();
+      const draftKeys = activeLiveDrawing()?.closeTurn(turn, decisions);
+      if (draftKeys === null) {
+        // The sentence was dealt with while it was being spoken: Undo took it back.
+        speechStartPointingRef.current = null;
+        setSpeechRecognitionStatus("waiting");
+        reportVoiceTrace(voiceTurnId, "turn_completed", { outcome: "taken_back" });
+        return { routed: true, wakeDetected, voiceTurnId };
+      }
       // One sentence, one pointing record, shared by every command in it.
       const reference = decisions.length > 0 ? captureVoiceReference() : undefined;
-      for (const decision of decisions) {
-        dispatchVoiceDecision(decision, { ...metadata, voiceTurnId, reference });
-      }
+      decisions.forEach((decision, index) => {
+        const draftKey = draftKeys?.[index];
+        if (draftKey === null) return;
+        dispatchVoiceDecision(decision, { ...decisionMetadata, voiceTurnId, reference, draftKey });
+      });
       // Speech after a pause that finishes the held command ("called Orders").
       const continued = decisions.length === 0 && voiceCoalescer.offerContinuation(transcript);
+      if (continued) extendHeldVoiceCommand(decisionMetadata);
+      else if (decisions.length === 0 && voiceCoalescer.pending && heldVoiceMetaRef.current?.draftKey) {
+        // The words did not join after all; the draft goes back without them.
+        liveDrawing.hold(heldVoiceMetaRef.current.draftKey, voiceCoalescer.pending.command);
+      }
       reportVoiceTrace(voiceTurnId, "routing", {
         routed: decisions.length > 0 || continued,
         wakeDetected,
@@ -6879,13 +6561,46 @@ export function AirboardPrototype({
       return { routed: decisions.length > 0 || continued, wakeDetected, voiceTurnId };
     },
     [
+      activeLiveDrawing,
       captureVoiceReference,
       dispatchVoiceDecision,
+      extendHeldVoiceCommand,
+      liveDrawing,
       reportVoiceTrace,
       syncVoiceGateUi,
       voiceCoalescer,
       voiceRouter,
+      voiceTurnName,
     ],
+  );
+
+  /** The words heard so far of the sentence being spoken. */
+  const noteVoiceInterim = useCallback(
+    (transcript: string, turn: string) => {
+      if (!voiceCaptureInteractionIdRef.current) {
+        captureSpeechStartPointing();
+        const voiceTurnId = crypto.randomUUID();
+        voiceCaptureInteractionIdRef.current = voiceTurnId;
+        reportVoiceTrace(voiceTurnId, "capture_started", {
+          engine: "realtime",
+          surface: "standalone",
+          source: "browser_media",
+          continuedSession: true,
+        });
+      }
+      voiceRouter.noteSpeechActivity();
+      // A wake word heard in a new turn's interim starts the next command,
+      // so the held one runs at once. A late interim of the turn that was
+      // just finalized is only activity.
+      voiceCoalescer.noteSpeechActivity(
+        coalescerInterimText(transcript, turn, lastFinalTurnRef.current),
+      );
+      activeLiveDrawing()?.noteInterim(turn, transcript);
+      planSpokenSentenceRef.current();
+      showHeardSpeech(transcript);
+      setSpeechRecognitionStatus("hearing");
+    },
+    [activeLiveDrawing, captureSpeechStartPointing, reportVoiceTrace, showHeardSpeech, voiceCoalescer, voiceRouter],
   );
 
   /**
@@ -6953,11 +6668,20 @@ export function AirboardPrototype({
         model?: string;
         confidence?: number;
         turnIndex?: number;
+        lastWordEndedAt?: number;
+        trigger?: string;
       }) => {
+        const turn = voiceTurnName("test", event.turnIndex);
+        if (event.type === "transcription.partial" && event.transcript?.trim()) {
+          noteVoiceInterim(event.transcript, turn);
+        }
         if (event.type !== "transcription.final" || !event.transcript?.trim()) {
           return { routed: false, wakeDetected: false };
         }
         return routeFinalTranscript(event.transcript, {
+          turn,
+          lastWordEndedAt: event.lastWordEndedAt,
+          trigger: event.trigger,
           engine: "realtime",
           provider: event.provider,
           model: event.model,
@@ -6993,6 +6717,7 @@ export function AirboardPrototype({
         voiceCoalescer.cancel();
         semanticSpeculationRef.current?.invalidate();
         heldVoiceMetaRef.current = null;
+        liveDrawing.stop();
         setVoiceGate(null);
       },
       getViewport: () => ({ ...boardViewportRef.current }),
@@ -7014,6 +6739,9 @@ export function AirboardPrototype({
           gestureSummary,
           voiceStages: structuredClone(voiceTraceJournalRef.current),
           undoDepth: undoStackRef.current.length,
+          // What is on screen but not on the board.
+          liveDrawing: liveDrawingOnRef.current,
+          draftedElementIds: liveDrawing.draftedIds(),
           pendingInteraction: pendingIntentRef.current
             ? {
                 requestText: pendingIntentRef.current.requestText,
@@ -7092,6 +6820,8 @@ export function AirboardPrototype({
     currentViewportLimits,
     ghostElement,
     handleGesture,
+    liveDrawing,
+    noteVoiceInterim,
     openVoiceGate,
     openCatalogId,
     processDetectedHandsForTest,
@@ -7103,6 +6833,7 @@ export function AirboardPrototype({
     setDiagramVisibility,
     undoLastAction,
     voiceRouter,
+    voiceTurnName,
   ]);
 
   // Voice starts as the board opens, so it can connect just after a first
@@ -7111,55 +6842,41 @@ export function AirboardPrototype({
     setCommandFeedback((current) => (current.startsWith("Applied:") ? current : text));
   }, []);
 
-  /** The hand's (or mouse's) recent pointing, with the shape under it. */
-  const currentPointing = useCallback((): SpeechPointing | null => {
-    // The hand first: its recorder knows which shape it is over.
-    const hand = resolveHandPointing(handPointingSnapshotRef.current, {
-      now: Date.now(),
-      maxAgeMs: SPEECH_POINTING_MAX_AGE_MS,
-    });
-    if (hand.here) {
-      return { at: Date.now(), point: hand.here, targetId: hand.targetIds.at(-1) ?? null };
-    }
-    const point = lastGesturePointerRef.current;
-    if (!point || Date.now() - lastGesturePointerAtRef.current > SPEECH_POINTING_MAX_AGE_MS) return null;
-    const target = findSceneElementAtPoint(boardRef.current, point);
-    return { at: Date.now(), point: { ...point }, targetId: target?.id ?? null };
-  }, []);
-  currentPointingRef.current = currentPointing;
-  /** Called on the first sound of a new utterance. */
-  const captureSpeechStartPointing = useCallback(() => {
-    speechStartPointingRef.current = currentPointing();
-  }, [currentPointing]);
+  /**
+   * Ends the running voice session. Commands already heard in full still run;
+   * the sentence being spoken is dropped with "abort", or finished with "stop".
+   */
+  const stopVoice = useCallback(
+    (how: "stop" | "abort") => {
+      const session = speechSessionRef.current;
+      if (!session) return;
+      // Cleared first: a session that has not opened its socket can report its
+      // end at once, and that must not look like a provider closing it.
+      speechSessionRef.current = null;
+      session[how]();
+      if (!voiceCoalescer.flush() && wakeCommandQueuePendingRef.current === 0) {
+        semanticSpeculationRef.current?.invalidate();
+      }
+      voiceRouter.reset();
+      voiceCaptureInteractionIdRef.current = null;
+      liveDrawing.stop();
+      clearCannotHear();
+      setVoiceGate(null);
+      setVoiceLink("off");
+      setAudioHeld(false);
+      setInputMuted(false);
+      setSpeechHeardText("");
+      setHeardCommandText("");
+      setSpeechRecognitionStatus((current) => (current === "interpreting" ? current : "idle"));
+    },
+    [clearCannotHear, liveDrawing, voiceCoalescer, voiceRouter],
+  );
 
   const startVoiceCommand = useCallback(() => {
-    const activeSession = speechSessionRef.current;
-    if (activeSession) {
-      semanticIntentRequestIdRef.current += 1;
-      speechSessionRef.current = null;
-      // Clear ownership before stop(): a session that has not opened its socket
-      // can report "stopped" synchronously. That intentional stop must never be
-      // mistaken for an unexpected provider close.
-      activeSession.stop();
-      markVoiceDropped(false);
-      voiceRouter.reset();
-      voiceCoalescer.cancel();
-      semanticSpeculationRef.current?.invalidate();
-      heldVoiceMetaRef.current = null;
-      setVoiceGate(null);
-      setSpeechArmed(false);
-      setSpeechRecognitionStatus("idle");
-      setCommandFeedback("Airo stopped. Typed commands remain available.");
-      return;
-    }
-
-    if (!speechSupported || speechEngine === "loading" || speechEngine === "unavailable") {
+    if (speechSessionRef.current || isMicrophoneMuted()) return;
+    if (!speechSupported || microphoneRef.current?.kind === "off") {
       setSpeechRecognitionStatus("error");
-      setCommandFeedback(
-        speechEngine === "loading"
-          ? "Checking the realtime transcription service…"
-          : "Realtime voice is not configured. Add a provider key to the Airboard API; typed commands still work.",
-      );
+      setCommandFeedback(microphoneRef.current?.detail ?? "");
       return;
     }
 
@@ -7223,12 +6940,22 @@ export function AirboardPrototype({
         });
       }
       if (!classification.wakeDetected) {
-        // Room talk: nothing to show or say. It isn't echoed to the presented
-        // tab, and it doesn't replace Airo's last result or question.
+        // Room talk is never echoed to the presented tab, and doesn't replace
+        // Airo's last result or question. A sentence that reads as a board
+        // command gets a reminder of how to address Airo, without its words.
         setSpeechRecognitionStatus("waiting");
+        if (
+          wakeWordHintsRef.current.shown < WAKE_WORD_HINTS_PER_VISIT &&
+          Date.now() - wakeWordHintsRef.current.at >= WAKE_WORD_HINT_EVERY_MS &&
+          soundsMeantForAiro(transcript)
+        ) {
+          wakeWordHintsRef.current = { at: Date.now(), shown: wakeWordHintsRef.current.shown + 1 };
+          showAiroNotice({ tone: "question", detail: "Was that for Airo? Start with its name, like “Airo, add a user”." });
+        }
       } else if (classification.commands.length === 0) {
         setSpeechRecognitionStatus("wake-detected");
-        setCommandFeedback("Airo heard the wake word. Say the diagram command now.");
+        setCommandFeedback("Airo is listening. Say what to draw.");
+        showAiroNotice({ tone: "question", detail: "Yes? Say what to draw, like “add a user”." });
       }
       reportVoiceTrace(voiceTurnId, "feedback", {
         category: classification.wakeDetected ? "wake_only" : "wake_missing",
@@ -7239,6 +6966,18 @@ export function AirboardPrototype({
       });
     };
 
+    // A board can stay open for days: pick up switches the API changed since.
+    if (Date.now() - voiceConfigLoadedAtRef.current > VOICE_CONFIG_MAX_AGE_MS) {
+      voiceConfigLoadedAtRef.current = Date.now();
+      void fetchRealtimeTranscriptionConfig(AIRBOARD_API_URL)
+        .then((config) => {
+          if (!boardMountedRef.current) return;
+          setRealtimeTranscriptionConfig(config);
+          voiceConfigLoadRef.current = Promise.resolve(config);
+        })
+        .catch(() => undefined);
+    }
+
     const captureVoiceTurnId = crypto.randomUUID();
     voiceCaptureInteractionIdRef.current = captureVoiceTurnId;
     reportVoiceTrace(captureVoiceTurnId, "capture_started", {
@@ -7247,13 +6986,16 @@ export function AirboardPrototype({
       source: "browser_media",
     });
 
-    markVoiceDropped(false);
+    setVoiceEnd(null);
     let realtimeSession: RealtimeSpeechSession | null = null;
+    /** The fault that ended this session, for the microphone button. */
+    let fault: { message: string; microphone: boolean } | null = null;
     // Why this session's stream is reconnecting, until it listens again,
     // and whether it has listened yet: a retry before the first listen is
     // still the first connection, with its first-run hint.
     let reconnectCause: RealtimeSpeechReconnectCause | null = null;
     let listenedOnce = false;
+    const sessionNumber = (voiceSessionNumberRef.current += 1);
     realtimeSession = createRealtimeSpeechSession(
       {
         onReady: (metadata) => {
@@ -7265,24 +7007,47 @@ export function AirboardPrototype({
             model: metadata.model,
             sampleRate: metadata.sampleRate,
           });
-          setSpeechArmed(true);
           setSpeechRecognitionStatus("waiting");
           showVoiceStartFeedback("Starting Airo's voice…");
+        },
+        onHearingSound: (hearing) => {
+          // Straight to the button: the board has nothing to redraw for it.
+          microphoneButtonRef.current?.toggleAttribute("data-hearing", hearing);
+        },
+        onAudioHeld: (held) => {
+          setAudioHeld(held);
+          if (held) showCannotHear("Airo can't hear you yet. Click anywhere on the board to start the microphone.");
+          else clearCannotHear();
+        },
+        onInputMuted: (muted) => {
+          setInputMuted(muted);
+          // Said once. Many people mute this way all through a meeting, and
+          // the microphone button shows it anyway.
+          if (muted && !inputMuteToldRef.current) {
+            inputMuteToldRef.current = true;
+            showAiroNotice({ tone: "warning", detail: INPUT_MUTED_MESSAGE });
+          }
         },
         onListening: (listening) => {
           if (listening) {
             void refreshStandaloneMediaPermissions();
+            setVoiceLink("listening");
+            setMicrophoneDeclined(false);
             setSpeechRecognitionStatus("waiting");
-            const resumedFrom = listenedOnce ? reconnectCause : null;
+            clearCannotHear();
+            const wasLost =
+              voiceFaultToldRef.current || (listenedOnce && reconnectCause !== null && reconnectCause !== "rollover");
+            const rolledOver = listenedOnce && reconnectCause === "rollover";
             reconnectCause = null;
             listenedOnce = true;
-            if (resumedFrom) {
-              // A time-limit rollover is silent; after a drop, say voice is back.
-              if (resumedFrom !== "rollover") {
-                setCommandFeedback("Airo is listening again.");
-              }
-              return;
+            voiceFaultToldRef.current = false;
+            voiceRetriesRef.current = 0;
+            // A time-limit rollover is silent; after a drop, say voice is back.
+            if (wasLost) {
+              setCommandFeedback("Airo is listening again.");
+              showAiroNotice({ tone: "info", detail: "Airo is listening again." });
             }
+            if (wasLost || rolledOver) return;
             // Voice now starts as the board opens, so it can connect just
             // after a first typed command; keep that command's result.
             showVoiceStartFeedback("Airo is listening. Say “Airo, add a user.”");
@@ -7294,29 +7059,9 @@ export function AirboardPrototype({
           showAiroNotice({ tone: "warning", detail: warning.message });
         },
         onInterim: (transcript, event) => {
-          if (!voiceCaptureInteractionIdRef.current) {
-            captureSpeechStartPointing();
-            const voiceTurnId = crypto.randomUUID();
-            voiceCaptureInteractionIdRef.current = voiceTurnId;
-            reportVoiceTrace(voiceTurnId, "capture_started", {
-              engine: "realtime",
-              surface: "standalone",
-              source: "browser_media",
-              continuedSession: true,
-            });
-          }
-          voiceRouter.noteSpeechActivity();
-          // A wake word heard in a new turn's interim starts the next command,
-          // so the held one runs at once. A late interim of the turn that was
-          // just finalized is only activity.
-          voiceCoalescer.noteSpeechActivity(
-            coalescerInterimText(transcript, event.turnIndex, lastFinalTurnIndexRef.current),
-          );
-          showHeardSpeech(transcript);
-          setSpeechRecognitionStatus("hearing");
+          noteVoiceInterim(transcript, voiceTurnName(`${sessionNumber}:${event.streamEpoch}`, event.turnIndex));
         },
         onFinal: (transcript, event) => {
-          lastFinalTurnIndexRef.current = event.turnIndex;
           const metadata = realtimeSession?.getMetadata();
           const traceMetadata = {
             engine: "realtime" as const,
@@ -7329,7 +7074,12 @@ export function AirboardPrototype({
           // the wake word, and one transcript routes at most one command.
           const { routed, voiceTurnId } = routeFinalTranscript(
             transcript,
-            traceMetadata,
+            {
+              ...traceMetadata,
+              turn: voiceTurnName(`${sessionNumber}:${event.streamEpoch}`, event.turnIndex),
+              lastWordEndedAt: event.lastWordEndedAt,
+              trigger: event.trigger,
+            },
           );
           reportFinalTranscript(transcript, routed, {
             ...traceMetadata,
@@ -7339,6 +7089,17 @@ export function AirboardPrototype({
         },
         onReconnecting: (cause) => {
           reconnectCause = cause;
+          liveDrawing.dropUnfinished();
+          if (cause !== "rollover") {
+            setVoiceLink("reconnecting");
+            if (!voiceFaultToldRef.current) {
+              showCannotHear(
+                cause === "busy"
+                  ? "Airo's voice is busy, so it can't hear you yet. Trying again…"
+                  : "Airo can't hear you right now. Reconnecting…",
+              );
+            }
+          }
           setSpeechRecognitionStatus("waiting");
           if (cause === "busy") {
             setCommandFeedback(
@@ -7348,10 +7109,20 @@ export function AirboardPrototype({
             setCommandFeedback("Reconnecting Airo's voice…");
           }
         },
-        onError: (message) => {
+        onError: (message, code, detail) => {
+          // The service refused one thing, such as a word list, and still hears.
+          if (detail?.stillListening) return;
           void refreshStandaloneMediaPermissions();
+          const explained = voiceFaultMessage(message, code);
+          fault = { message: explained, microphone: code === "MICROPHONE_UNAVAILABLE" };
           setSpeechRecognitionStatus("error");
-          setCommandFeedback(message);
+          setCommandFeedback(explained);
+          clearCannotHear();
+          // On the board itself: the panel is often hidden. Automatic retries stay quiet.
+          if (!voiceFaultToldRef.current) {
+            voiceFaultToldRef.current = true;
+            showAiroNotice({ tone: "warning", detail: explained });
+          }
         },
         onAudioDropped: () => {
           const voiceTurnId =
@@ -7380,31 +7151,28 @@ export function AirboardPrototype({
           }
           voiceRouter.reset();
           voiceCoalescer.cancel();
+          liveDrawing.stop();
+          clearCannotHear();
           semanticSpeculationRef.current?.invalidate();
           heldVoiceMetaRef.current = null;
           setVoiceGate(null);
           speechSessionRef.current = null;
-          setSpeechArmed(false);
-          // Only an end that trying again can fix lets a palm or the power
-          // button bring voice back; a used-up allowance, an admin's switch
-          // or a blocked microphone must not restart it on every palm.
-          markVoiceDropped(detail?.wakeable === true);
+          setVoiceLink("off");
+          setAudioHeld(false);
+          setInputMuted(false);
+          // Only an end that trying again can fix lets using the board bring
+          // voice back; a used-up allowance, an admin's switch or a blocked
+          // microphone must not restart it on every palm.
+          setVoiceEnd({
+            why: reason === "paused" ? "paused" : "failed",
+            wakeable: detail?.wakeable === true,
+            ...fault,
+          });
+          setSpeechRecognitionStatus(reason === "error" || reason === "closed" ? "error" : "idle");
           if (reason === "paused") {
-            setSpeechRecognitionStatus("idle");
             setCommandFeedback(
               "Airo's voice paused after a long quiet stretch. Hold an open palm to resume; typed commands still work.",
             );
-            return;
-          }
-          if (reason === "error" || reason === "closed") {
-            setSpeechRecognitionStatus("error");
-            if (reason === "closed") {
-              setCommandFeedback(
-                "Airo's voice connection closed. Hold an open palm to reconnect, or reload the board; typed commands still work.",
-              );
-            }
-          } else {
-            setSpeechRecognitionStatus("idle");
           }
         },
       },
@@ -7437,35 +7205,54 @@ export function AirboardPrototype({
       return;
     }
     speechSessionRef.current = realtimeSession;
-    setSpeechArmed(true);
+    setVoiceLink("starting");
+    setAudioHeld(false);
     setSpeechHeardText("");
+    setHeardCommandText("");
     setSpeechRecognitionStatus("waiting");
     showVoiceStartFeedback("Starting Airo's voice…");
     realtimeSession.start();
   }, [
     showVoiceStartFeedback,
     showHeardSpeech,
-    captureSpeechStartPointing,
+    showCannotHear,
+    clearCannotHear,
+    liveDrawing,
+    noteVoiceInterim,
+    isMicrophoneMuted,
+    setVoiceEnd,
     showAiroNotice,
     voiceCoalescer,
     effectiveAccessToken,
-    markVoiceDropped,
     realtimeTranscriptionConfig?.defaultModel,
     realtimeTranscriptionConfig?.dynamicKeyterms,
     refreshStandaloneMediaPermissions,
     routeFinalTranscript,
-    speechEngine,
     speechSupported,
     reportVoiceTrace,
     voiceRouter,
+    voiceTurnName,
   ]);
 
   useEffect(() => {
     startVoiceCommandRef.current = startVoiceCommand;
   }, [startVoiceCommand]);
 
+  /** For a camera that isn't tried again: closes hand tracking that nothing took over by the time it loaded. */
+  const dropTrackerLoad = useCallback(() => {
+    const load = trackerLoadRef.current;
+    load?.then(
+      (tracker) => {
+        if (trackerLoadRef.current !== load || cameraStartRef.current) return;
+        trackerLoadRef.current = null;
+        tracker.close();
+      },
+      () => undefined,
+    );
+  }, []);
+
   const stopCamera = useCallback(() => {
-    cameraStartInProgressRef.current = false;
+    cameraStartRef.current = null;
     const video = videoRef.current;
     stopMediaStream(cameraStreamRef.current ?? (video?.srcObject as MediaStream | null));
     cameraStreamRef.current = null;
@@ -7502,47 +7289,59 @@ export function AirboardPrototype({
 
   const startCamera = useCallback(async () => {
     if (cameraBlockedMessage) {
+      dropTrackerLoad();
       setCameraStatus("idle");
       return;
     }
-    // Guard synchronously (state updates lag within a tick) and cover the whole
-    // busy window including tracker_loading — the slow WASM/model download — so an
-    // impatient second click cannot acquire a second stream + tracker.
-    if (
-      cameraStartInProgressRef.current ||
-      cameraStatus === "starting" ||
-      cameraStatus === "tracker_loading" ||
-      cameraStatus === "active"
-    ) {
-      return;
-    }
-    cameraStartInProgressRef.current = true;
-    enforceCameraCanvas();
+    // Refs, not the status: state updates lag within a tick, and a second start
+    // must never open a second stream or tracker.
+    if (cameraStartRef.current || trackerRef.current) return;
+    const start = Symbol("camera start");
+    cameraStartRef.current = start;
+    const replaced = () => cameraStartRef.current !== start;
+    // This is the try that a waiting retry was for. Left waiting, it would fire
+    // later, even after the person refused the camera.
+    const recovery = cameraRecoveryRef.current;
+    if (recovery.timer !== null) clearTimeout(recovery.timer);
+    recovery.timer = null;
+    // Without a camera the person may choose another board look, so a retry
+    // brings the camera's look back only with the camera.
+    const retrying = recovery.attempt > 0;
+    if (!retrying) enforceCameraCanvas();
 
     setCameraStatus("starting");
 
-    // Release anything acquired if the component unmounted during an await.
-    const releaseIfUnmounted = (stream: MediaStream | null, tracker: MediaPipeHandTracker | null) => {
-      if (cameraMountedRef.current) {
-        return false;
-      }
-      stream?.getTracks().forEach((track) => track.stop());
-      tracker?.close();
-      return true;
+    const loadTracker = async (): Promise<HandTracker> => {
+      // The API says whether hands are tracked in their own thread. A slow API
+      // doesn't hold the camera: without an answer they stay on this one.
+      const config = await Promise.race([
+        voiceConfigLoadRef.current,
+        new Promise<null>((resolve) => window.setTimeout(resolve, HAND_TRACKING_SWITCH_WAIT_MS, null)),
+      ]);
+      trackerConfidenceRef.current = confidenceThreshold;
+      const tracker = await createHandTracker(
+        { wasmBaseUrl: "/vendor/mediapipe/wasm", ...handPerceptionOptions(confidenceThreshold) },
+        {
+          // A worker answers later, when this tracker may have been replaced.
+          onResult: (frame) => {
+            if (trackerRef.current === tracker) handTrackerCallbacksRef.current?.onResult(frame);
+          },
+          onError: (error) => {
+            if (trackerRef.current === tracker) handTrackerCallbacksRef.current?.onError(error);
+          },
+        },
+        { useWorker: config?.features.handTrackingWorker === true },
+      );
+      return tracker;
     };
-
-    // Load hand tracking (about 11 MB on a first visit) while the browser asks
-    // for the camera, so the download overlaps the prompt instead of following
-    // it. A tracker nobody adopts is closed once it arrives (see finally).
-    let trackerLoad: Promise<MediaPipeHandTracker> | null = null;
-    let trackerSettled = false;
     try {
-      trackerLoad = MediaPipeHandTracker.create({
-        wasmBaseUrl: "/vendor/mediapipe/wasm",
-        ...handPerceptionOptions(confidenceThreshold),
+      // Load hand tracking (about 11 MB on a first visit) while the browser asks
+      // for the camera, so the download overlaps the prompt instead of following
+      // it. After a camera loss, the load that is already under way goes on.
+      const trackerLoad = (trackerLoadRef.current ??= loadTracker());
+      trackerLoad.catch(() => {
+        if (trackerLoadRef.current === trackerLoad) trackerLoadRef.current = null;
       });
-      // Awaited below; this only keeps a load failed before then from going unhandled.
-      trackerLoad.catch(() => undefined);
       // Some browsers take seconds to show their prompt (opening the camera,
       // or another app holding it), so say what Airboard is waiting for.
       const promptHint = window.setTimeout(() => {
@@ -7568,7 +7367,8 @@ export function AirboardPrototype({
         window.clearTimeout(promptHint);
         setCameraPromptWaiting(false);
       }
-      if (releaseIfUnmounted(stream, null)) {
+      if (replaced()) {
+        stopMediaStream(stream);
         return;
       }
       const video = videoRef.current;
@@ -7577,6 +7377,7 @@ export function AirboardPrototype({
       }
 
       cameraStreamRef.current = stream;
+      if (retrying) enforceCameraCanvas();
       // Unplugged, taken by another app, or revoked by the OS: the track
       // ends on its own (stopping it ourselves never fires "ended").
       for (const track of stream.getVideoTracks()) {
@@ -7586,19 +7387,19 @@ export function AirboardPrototype({
       }
       video.srcObject = stream;
       await video.play();
+      if (replaced()) return;
       setCameraStatus("tracker_loading");
       const tracker = await trackerLoad;
-      trackerSettled = true;
-      if (releaseIfUnmounted(stream, tracker)) {
-        video.srcObject = null;
-        return;
-      }
+      if (replaced()) return;
+      trackerLoadRef.current = null;
       trackerRef.current = tracker;
       gestureTraceJournalRef.current?.clear();
       gestureInteractionIdRef.current = crypto.randomUUID();
       setCameraStatus("active");
       void refreshStandaloneMediaPermissions();
     } catch (error) {
+      // Whatever replaced this start has cleaned up, and may have a new camera by now.
+      if (replaced()) return;
       const isPermissionError = error instanceof DOMException && error.name === "NotAllowedError";
       const hadVideoStream = Boolean(videoRef.current?.srcObject);
       // Release the camera on any failure (commonly a MediaPipe WASM/model load
@@ -7614,21 +7415,18 @@ export function AirboardPrototype({
       trackerRef.current = null;
       setCameraStatus(isPermissionError ? "blocked" : hadVideoStream ? "tracker_error" : "error");
       void refreshStandaloneMediaPermissions();
-      if (cameraRecoveryRef.current.attempt > 0 && shouldRetryCameraStart(error)) {
-        // A restart attempt failed (the camera is still busy or unplugged):
+      if (shouldRetryCameraStart(error, !retrying)) {
+        // The camera is busy or unplugged, or hand tracking didn't load:
         // keep backing off instead of leaving hands off until a reload.
-        const retry = recoverCameraRef.current;
-        window.setTimeout(() => retry?.("start_failed"), 0);
-      } else if (cameraRecoveryRef.current.attempt > 0) {
+        recoverCameraRef.current?.("start_failed");
+      } else {
         cameraRecoveryRef.current.attempt = 0;
+        dropTrackerLoad();
       }
     } finally {
-      cameraStartInProgressRef.current = false;
-      if (!trackerSettled) {
-        void trackerLoad?.then((tracker) => tracker.close(), () => undefined);
-      }
+      if (!replaced()) cameraStartRef.current = null;
     }
-  }, [appendCopilotActivity, cameraBlockedMessage, cameraStatus, confidenceThreshold, enforceCameraCanvas, refreshStandaloneMediaPermissions]);
+  }, [appendCopilotActivity, cameraBlockedMessage, confidenceThreshold, dropTrackerLoad, enforceCameraCanvas, refreshStandaloneMediaPermissions]);
 
   startCameraRef.current = startCamera;
 
@@ -7636,32 +7434,32 @@ export function AirboardPrototype({
     const recovery = cameraRecoveryRef.current;
     if (recovery.timer !== null) clearTimeout(recovery.timer);
     if (recovery.stableTimer !== null) clearTimeout(recovery.stableTimer);
-    cameraRecoveryRef.current = { attempt: 0, timer: null, stableTimer: null, pending: false };
+    cameraRecoveryRef.current = { attempt: 0, timer: null, stableTimer: null };
   }, []);
 
   /**
-   * Camera and hand-tracker auto-recovery (gap 12). A tracker error or an ended
-   * camera track restarts both on their own with
+   * Camera and hand-tracker auto-recovery (gap 12). A failed start, a tracker
+   * error or an ended camera track starts both again on their own with
    * backoff, no click needed. The palm voice gate comes back with the tracker
    * because every frame again flows through the same coordinator.
    */
   const recoverCamera = useCallback(
     (reason: CameraRecoveryReason) => {
+      // No retry can be waiting here: every camera start takes over the waiting one.
       const recovery = cameraRecoveryRef.current;
-      if (recovery.timer !== null) return;
       if (recovery.stableTimer !== null) {
         clearTimeout(recovery.stableTimer);
         recovery.stableTimer = null;
       }
       if (reason !== "start_failed") stopCamera();
       if (recovery.attempt >= CAMERA_RECOVERY_MAX_ATTEMPTS) {
-        cameraRecoveryRef.current = { attempt: 0, timer: null, stableTimer: null, pending: false };
+        cameraRecoveryRef.current = { attempt: 0, timer: null, stableTimer: null };
+        dropTrackerLoad();
         setCameraStatus("tracker_error");
         return;
       }
       const delayMs = cameraRecoveryDelayMs(recovery.attempt);
       recovery.attempt += 1;
-      recovery.pending = true;
       setCameraStatus("tracker_error");
       reportGestureTrace({
         interactionId: gestureInteractionIdRef.current ?? "camera-recovery",
@@ -7671,11 +7469,10 @@ export function AirboardPrototype({
       });
       recovery.timer = setTimeout(() => {
         recovery.timer = null;
-        recovery.pending = false;
         void startCameraRef.current?.();
       }, delayMs);
     },
-    [reportGestureTrace, stopCamera],
+    [dropTrackerLoad, reportGestureTrace, stopCamera],
   );
   recoverCameraRef.current = recoverCamera;
 
@@ -7695,41 +7492,19 @@ export function AirboardPrototype({
     };
   }, [cameraStatus]);
 
-  useEffect(() => {
-    // A camera plugged back in shortens the wait: retry now.
-    const devices = typeof navigator === "undefined" ? undefined : navigator.mediaDevices;
-    if (!devices?.addEventListener) return;
-    const retryNow = () => {
-      const recovery = cameraRecoveryRef.current;
-      if (!recovery.pending || recovery.timer === null) return;
-      clearTimeout(recovery.timer);
-      recovery.timer = null;
-      recovery.pending = false;
-      void startCameraRef.current?.();
-    };
-    devices.addEventListener("devicechange", retryNow);
-    return () => devices.removeEventListener("devicechange", retryNow);
-  }, []);
-
   useEffect(() => () => cancelCameraRecovery(), [cancelCameraRecovery]);
 
   useEffect(() => {
-    if (
-      cameraStatus !== "idle" ||
-      !pendingCameraConfidenceRestartRef.current
-    ) {
-      return;
-    }
-    pendingCameraConfidenceRestartRef.current = false;
-    void startCamera();
-  }, [cameraStatus, startCamera]);
-
-  const airoInputsActive = speechArmed || cameraStatus === "active";
-  // Without a switch, a blocked camera or microphone is the one thing the
-  // panel must explain.
-  const airoBlockedByBrowser =
-    !airoInputsActive &&
-    (cameraPermission === "denied" || microphonePermission === "denied" || cameraStatus === "blocked");
+    // Dragging the confidence slider passes many values, and some of them while
+    // the camera restarts for an earlier one. Restart when it rests, for as long
+    // as the running tracker has another value than the slider.
+    if (cameraStatus !== "active" || confidenceThreshold === trackerConfidenceRef.current) return;
+    const settled = setTimeout(() => {
+      stopCamera();
+      void startCameraRef.current?.();
+    }, HAND_CONFIDENCE_SETTLE_MS);
+    return () => clearTimeout(settled);
+  }, [cameraStatus, confidenceThreshold, stopCamera]);
 
   // Airo's voice and hands start as soon as a board opens: the first time,
   // the browser asks once for the camera and microphone together. There is no
@@ -7738,9 +7513,21 @@ export function AirboardPrototype({
   // stays off; a board opened in a background tab waits until it is shown.
   const cameraStatusRef = useRef(cameraStatus);
   cameraStatusRef.current = cameraStatus;
+  /** Tries a camera that failed again at once, whether or not a retry is waiting. */
+  const retryFailedCamera = useCallback(() => {
+    const camera = cameraStatusRef.current;
+    if (airoCameraWantedRef.current && (camera === "error" || camera === "tracker_error")) {
+      void startCameraRef.current?.();
+    }
+  }, []);
+  useEffect(() => {
+    // A camera was plugged in, perhaps the first one.
+    const devices = typeof navigator === "undefined" ? undefined : navigator.mediaDevices;
+    if (!devices?.addEventListener) return;
+    devices.addEventListener("devicechange", retryFailedCamera);
+    return () => devices.removeEventListener("devicechange", retryFailedCamera);
+  }, [retryFailedCamera]);
   const [boardTabVisible, setBoardTabVisible] = useState(true);
-  // The browser didn't allow an input it was asked for (dismissed or refused).
-  const [airoAskDeclined, setAiroAskDeclined] = useState(false);
   // Voice needs an Airboard sign-in; an anonymous live-link guest has none.
   const voiceSignInMissing = liveGuest && !effectiveAccessToken;
   useEffect(() => {
@@ -7757,12 +7544,13 @@ export function AirboardPrototype({
         queryMediaPermission("microphone"),
         queryMediaPermission("camera"),
       ]);
+      const voiceWanted =
+        !voiceSignInMissing &&
+        initialPreferences?.audioEnabled !== false &&
+        organizationPolicy?.voiceEnabled !== false;
+      voiceAwaitsServiceRef.current = voiceWanted && !speechSupported;
       const plan = airoStartPlan({
-        voice:
-          speechSupported &&
-          !voiceSignInMissing &&
-          initialPreferences?.audioEnabled !== false &&
-          organizationPolicy?.voiceEnabled !== false,
+        voice: voiceWanted && speechSupported && !isMicrophoneMuted(),
         camera: initialPreferences?.videoEnabled !== false && !cameraBlockedMessage,
         microphonePermission: microphone,
         cameraPermission: camera,
@@ -7774,26 +7562,47 @@ export function AirboardPrototype({
       if (!boardMountedRef.current) return;
       void refreshStandaloneMediaPermissions();
       airoCameraWantedRef.current = plan.camera && access.video;
-      // The Airo panel explains it; the command line keeps whatever the person
-      // did while the prompt was open.
-      // Declined means nothing asked for came through; a missing camera with a
-      // working microphone is not a refusal.
-      const askedAny = plan.ask.audio || plan.ask.video;
-      if (askedAny && !(plan.ask.audio && access.audio) && !(plan.ask.video && access.video)) {
-        setAiroAskDeclined(true);
-      }
       if (plan.camera && access.video) void startCameraRef.current?.();
+      if (voiceWanted && speechSupported && !isMicrophoneMuted() && microphone === "denied") {
+        setVoiceEnd({ why: "failed", wakeable: false, microphone: true, message: NOT_STARTED_MESSAGE });
+        if (!blockedMicrophoneTold) {
+          blockedMicrophoneTold = true;
+          showAiroNotice({ tone: "warning", detail: blockedMediaHelp("microphone", navigator.userAgent) });
+        }
+      }
+      if (plan.voice && !access.audio) {
+        // Refused in the browser's prompt, or there is no microphone to use.
+        const devices = await navigator.mediaDevices?.enumerateDevices?.().catch(() => null);
+        if (!boardMountedRef.current) return;
+        if (devices && !devices.some(({ kind }) => kind === "audioinput")) {
+          setVoiceEnd({ why: "failed", wakeable: false, microphone: true, message: NO_MICROPHONE_MESSAGE });
+          showAiroNotice({ tone: "warning", detail: NO_MICROPHONE_MESSAGE });
+        } else {
+          setMicrophoneDeclined(true);
+          // "Block" means the browser won't ask again; closing the prompt doesn't.
+          blockedMicrophoneTold = (await queryMediaPermission("microphone")) === "denied";
+          if (!boardMountedRef.current) return;
+          showAiroNotice({
+            tone: "warning",
+            detail: blockedMicrophoneTold
+              ? blockedMediaHelp("microphone", navigator.userAgent)
+              : "Your browser didn't allow the microphone, so Airo can't hear you. Click “Allow mic” at the top to be asked again, or type commands.",
+          });
+        }
+      }
       if (plan.voice && access.audio && !speechSessionRef.current) {
         // Another board tab took voice while this one was starting: wake it
         // when this tab is used again.
         if (voiceOwnerRef.current) startVoiceCommandRef.current?.();
-        else markVoiceDropped(true);
+        else setVoiceEnd({ why: "other-tab", wakeable: true });
       }
     })();
   }, [
     boardTabVisible,
     cameraBlockedMessage,
-    markVoiceDropped,
+    isMicrophoneMuted,
+    setVoiceEnd,
+    showAiroNotice,
     initialPreferences?.audioEnabled,
     initialPreferences?.videoEnabled,
     organizationPolicy?.voiceEnabled,
@@ -7803,23 +7612,134 @@ export function AirboardPrototype({
     voiceSignInMissing,
   ]);
 
-  // Without a switch, the Airo panel must say why an input is off.
-  const airoNotAllowed = airoBlockedByBrowser || (airoAskDeclined && !airoInputsActive);
+  useEffect(() => {
+    // The voice settings came through only on a later try: start now.
+    if (!speechSupported || !voiceAwaitsServiceRef.current) return;
+    voiceAwaitsServiceRef.current = false;
+    if (voiceOwnerRef.current) startVoiceCommandRef.current?.();
+    else setVoiceEnd({ why: "other-tab", wakeable: true });
+  }, [setVoiceEnd, speechSupported]);
+
+  // Allowed in the browser's own settings, after it was refused: start.
+  const microphoneRefusedRef = useRef(false);
+  useEffect(() => {
+    if (microphonePermission === "denied" || microphoneDeclined) microphoneRefusedRef.current = true;
+    if (microphonePermission !== "granted" || !microphoneRefusedRef.current) return;
+    microphoneRefusedRef.current = false;
+    setMicrophoneDeclined(false);
+    if (voiceOwnerRef.current) startVoiceCommandRef.current?.();
+    else setVoiceEnd({ why: "other-tab", wakeable: true });
+  }, [microphoneDeclined, microphonePermission, setVoiceEnd]);
+
   const voiceOffReason =
     organizationPolicy?.voiceEnabled === false
       ? "your workspace admin turned voice off."
       : initialPreferences?.audioEnabled === false
-        ? "Airboard audio input is off in Settings → Preferences."
+        ? "audio input is off in Settings → Preferences."
         : voiceSignInMissing
           ? "sign in to Airboard to use voice on a live board."
-          : microphonePermission === "denied"
-            ? "the microphone is blocked for this site in your browser."
-            : !speechSupported && speechEngine !== "loading"
-              ? "voice isn't available right now."
-              : airoAskDeclined
-                ? "the browser didn't allow the microphone. Reload the board to be asked again."
-                : null;
-  voiceOffReasonRef.current = voiceOffReason ?? "it isn't listening right now. Type the command below.";
+          : null;
+  useEffect(() => {
+    // Signed out, or voice turned off, while it was listening.
+    if (voiceOffReason && speechSessionRef.current) stopVoice("abort");
+  }, [stopVoice, voiceOffReason]);
+  const voiceSignInWasMissingRef = useRef(voiceSignInMissing);
+  useEffect(() => {
+    const signedInNow = voiceSignInWasMissingRef.current && !voiceSignInMissing;
+    voiceSignInWasMissingRef.current = voiceSignInMissing;
+    // The board had already opened without voice. Using it starts voice, by
+    // when the account's own settings are here too.
+    if (signedInNow && airoAutoStartAttemptedRef.current && !speechSessionRef.current) {
+      setVoiceEnd({ why: "failed", wakeable: true, message: NOT_STARTED_MESSAGE });
+    }
+  }, [setVoiceEnd, voiceSignInMissing]);
+
+  const microphone = microphoneStatus({
+    offReason: voiceOffReason,
+    muted: microphoneMuted,
+    service: speechEngine === "loading" ? "loading" : speechSupported ? "ready" : "unavailable",
+    link: voiceLink,
+    audioHeld,
+    inputMuted,
+    permission: microphonePermission,
+    cameraPermission,
+    declined: microphoneDeclined,
+    end: voiceEnd,
+    userAgent: typeof navigator === "undefined" ? "" : navigator.userAgent,
+  });
+  microphoneRef.current = microphone;
+
+  const setMicrophone = useCallback(
+    (muted: boolean) => {
+      setMicrophoneMuted(muted);
+      if (muted) {
+        stopVoice("abort");
+        setVoiceEnd(null);
+        const detail = "Airo is muted and hears nothing. Click the microphone button at the top to unmute.";
+        setCommandFeedback(detail);
+        showAiroNotice({ tone: "info", detail });
+      } else {
+        // If the computer still mutes the microphone, say so again.
+        inputMuteToldRef.current = false;
+        setCommandFeedback(
+          speechSessionRef.current ? "Airo is already listening." : "Starting Airo's voice…",
+        );
+        startVoiceCommandRef.current?.();
+      }
+    },
+    [setMicrophoneMuted, setVoiceEnd, showAiroNotice, stopVoice],
+  );
+  setMicrophoneMutedRef.current = setMicrophone;
+  onMutedElsewhereRef.current = (muted) => {
+    // The other tab is the one in use: it listens, and this one waits.
+    if (muted) stopVoice("abort");
+    setVoiceEnd(muted ? null : { why: "other-tab", wakeable: true });
+  };
+
+  const pressMicrophoneButton = useCallback(() => {
+    const status = microphoneRef.current;
+    if (!status) return;
+    // This click already brought voice back; it wasn't meant to mute it too.
+    if (status.action === "mute" && performance.now() - voiceWokenAtRef.current < 1_000) return;
+    switch (status.action) {
+      case "mute":
+      case "unmute":
+        setMicrophone(status.action === "mute");
+        return;
+      case "start-audio":
+        speechSessionRef.current?.resumeAudio();
+        return;
+      case "start":
+        voiceFaultToldRef.current = false;
+        startVoiceCommandRef.current?.();
+        return;
+      case "explain":
+        showAiroNotice({ tone: "warning", detail: status.detail });
+    }
+  }, [setMicrophone, showAiroNotice]);
+
+  useEffect(() => {
+    // Voice gave up. Try again when the network or a microphone comes back,
+    // and now and then in between, so a presenter far from the keyboard
+    // doesn't stay unheard.
+    if (voiceEnd?.why !== "failed" || !boardTabVisible) return;
+    const retry = () => {
+      if (voiceOwnerRef.current) startVoiceCommandRef.current?.();
+    };
+    if (voiceEnd.microphone) {
+      const devices = navigator.mediaDevices;
+      devices?.addEventListener?.("devicechange", retry);
+      return () => devices?.removeEventListener?.("devicechange", retry);
+    }
+    if (!voiceEnd.wakeable) return;
+    const timer = window.setTimeout(retry, Math.min(30_000 * 2 ** voiceRetriesRef.current, 120_000));
+    voiceRetriesRef.current += 1;
+    window.addEventListener("online", retry);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("online", retry);
+    };
+  }, [boardTabVisible, voiceEnd]);
 
   // One board tab listens at a time: the one in use. Coming back to a tab,
   // or clicking or typing on its board, wakes voice that paused, dropped or
@@ -7835,9 +7755,10 @@ export function AirboardPrototype({
       if (
         boardMountedRef.current &&
         voiceOwnerRef.current &&
-        voiceDroppedRef.current &&
+        voiceEndRef.current?.wakeable &&
         !speechSessionRef.current
       ) {
+        voiceWokenAtRef.current = performance.now();
         startVoiceCommandRef.current?.();
       }
     };
@@ -7847,6 +7768,9 @@ export function AirboardPrototype({
       }
       channel?.postMessage({ type: "claim", tabId });
     };
+    // Opened beside a board that is listening, but not the one in use: ask
+    // before listening too, or every command would run in both.
+    if (!document.hasFocus()) channel?.postMessage({ type: "hello", tabId });
     const onShown = () => {
       const visible = document.visibilityState === "visible";
       setBoardTabVisible(visible);
@@ -7854,24 +7778,27 @@ export function AirboardPrototype({
       // Uncovering a window isn't using it; focus claims too.
       if (document.hasFocus()) claimVoice();
       wakeVoice();
-      const camera = cameraStatusRef.current;
-      if (airoCameraWantedRef.current && (camera === "error" || camera === "tracker_error")) {
-        void startCameraRef.current?.();
-      }
+      retryFailedCamera();
     };
     const onInteract = () => {
       if (!voiceOwnerRef.current) claimVoice();
       wakeVoice();
+      if (microphoneRef.current?.kind === "held") {
+        voiceWokenAtRef.current = performance.now();
+        speechSessionRef.current?.resumeAudio();
+      }
     };
     if (channel) {
       channel.onmessage = (event: MessageEvent) => {
         const data = event.data as { type?: unknown; tabId?: unknown } | null;
-        if (data?.type !== "claim" || data.tabId === tabId) return;
+        if (data?.tabId === tabId) return;
+        const inUse = speechSessionRef.current || document.hasFocus();
+        if (data?.type === "hello" && voiceOwnerRef.current && inUse) claimVoice();
+        if (data?.type !== "claim") return;
         voiceOwnerRef.current = false;
         if (speechSessionRef.current) {
-          // startVoiceCommand stops a running session.
-          startVoiceCommandRef.current?.();
-          markVoiceDropped(true);
+          stopVoice("stop");
+          setVoiceEnd({ why: "other-tab", wakeable: true });
           setCommandFeedback(
             "Airo's voice moved to your other Airboard tab. Come back to this tab to bring it back; typed commands still work.",
           );
@@ -7882,15 +7809,18 @@ export function AirboardPrototype({
     window.addEventListener("focus", onShown);
     document.addEventListener("visibilitychange", onShown);
     window.addEventListener("pointerdown", onInteract, true);
+    // On a touch screen, sound may start only as the finger lifts.
+    window.addEventListener("pointerup", onInteract, true);
     window.addEventListener("keydown", onInteract, true);
     return () => {
       window.removeEventListener("focus", onShown);
       document.removeEventListener("visibilitychange", onShown);
       window.removeEventListener("pointerdown", onInteract, true);
+      window.removeEventListener("pointerup", onInteract, true);
       window.removeEventListener("keydown", onInteract, true);
       channel?.close();
     };
-  }, [markVoiceDropped]);
+  }, [retryFailedCamera, setVoiceEnd, stopVoice]);
 
   const closeShareDialog = useCallback(() => setShareOpen(false), []);
 
@@ -7930,8 +7860,21 @@ export function AirboardPrototype({
     };
   }, [activeBoardSessionId, effectiveAccessToken, guestsCanEdit, liveSessionRole, persistentBoardId]);
 
-  const exportPng = useCallback(() => {
+  /** The board as it is, without commands that are still being spoken. */
+  const boardPicture = useCallback((): HTMLCanvasElement | null => {
     const canvas = canvasRef.current;
+    if (!canvas || !liveDrawing.view(boardRef.current)) return canvas;
+    render(false);
+    const picture = document.createElement("canvas");
+    picture.width = canvas.width;
+    picture.height = canvas.height;
+    picture.getContext("2d")?.drawImage(canvas, 0, 0);
+    render();
+    return picture;
+  }, [liveDrawing, render]);
+
+  const exportPng = useCallback(() => {
+    const canvas = boardPicture();
     if (!canvas) {
       return;
     }
@@ -7944,22 +7887,22 @@ export function AirboardPrototype({
     anchor.href = exportCanvasPng(canvas);
     anchor.download = `airboard-${new Date().toISOString().replaceAll(":", "-")}.png`;
     anchor.click();
-  }, [exportsBlocked]);
+  }, [boardPicture, exportsBlocked]);
 
   const exportPdf = useCallback(() => {
-    const canvas = canvasRef.current;
+    const canvas = boardPicture();
     if (!canvas) return;
     if (exportsBlocked) {
       setCommandFeedback(EXPORTS_BLOCKED_MESSAGE);
       return;
     }
-    void downloadCanvasPdf(canvas).catch(() =>
+    void downloadCanvasPdf(canvas, canvasRef.current!).catch(() =>
       setCommandFeedback("The PDF couldn't be made in this browser. Export PNG still works."),
     );
-  }, [exportsBlocked]);
+  }, [boardPicture, exportsBlocked]);
 
   const copyBoardImage = useCallback(() => {
-    const canvas = canvasRef.current;
+    const canvas = boardPicture();
     if (!canvas) return;
     if (exportsBlocked) {
       setCommandFeedback(EXPORTS_BLOCKED_MESSAGE);
@@ -7969,7 +7912,7 @@ export function AirboardPrototype({
       () => setCommandFeedback("Copied the board as an image. Paste it into chat, a doc or slides."),
       () => setCommandFeedback("This browser blocked copying images. Use Export PNG instead."),
     );
-  }, [exportsBlocked]);
+  }, [boardPicture, exportsBlocked]);
 
   useEffect(() => {
     render();
@@ -7987,44 +7930,45 @@ export function AirboardPrototype({
     // blip while the board opens doesn't leave voice off until a reload.
     let retryTimer: number | undefined;
     let attempt = 0;
-    const loadConfig = (): void => { void fetchRealtimeTranscriptionConfig(AIRBOARD_API_URL)
-      .then((config) => {
-        if (cancelled) {
-          return;
-        }
-        setRealtimeTranscriptionConfig(config);
-        // The API's default model; there is no picker to change it.
-        selectedSpeechModelRef.current = config.defaultModel ?? config.allowedModels[0] ?? "";
+    const loadConfig = (): void => {
+      const load = fetchRealtimeTranscriptionConfig(AIRBOARD_API_URL);
+      voiceConfigLoadRef.current = load.catch(() => null);
+      void load
+        .then((config) => {
+          if (cancelled) {
+            return;
+          }
+          setRealtimeTranscriptionConfig(config);
+          voiceConfigLoadedAtRef.current = Date.now();
+          // The API's default model; there is no picker to change it.
+          selectedSpeechModelRef.current = config.defaultModel ?? config.allowedModels[0] ?? "";
 
-        if (config.available && supportsRealtimeSpeech()) {
-          setSpeechEngine("realtime");
-          setSpeechSupported(true);
-          setCommandFeedback("Airo is ready. Hold an open palm and speak, or type below.");
-          return;
-        }
+          if (config.available && supportsRealtimeSpeech()) {
+            setSpeechEngine("realtime");
+            setSpeechSupported(true);
+            setCommandFeedback("Airo is ready. Hold an open palm and speak, or type below.");
+            return;
+          }
 
-        const reason = config.available
-          ? "This browser cannot stream microphone audio."
-          : "Realtime voice is not configured on the Airboard API.";
-        setSpeechEngine("unavailable");
-        setSpeechSupported(false);
-        setCommandFeedback(
-          `${reason} Add the provider key on the API to enable Airo; typed commands remain available.`,
-        );
-      })
-      .catch(() => {
-        if (cancelled) {
-          return;
-        }
-        const reason = "The realtime transcription service is unreachable.";
-        setSpeechEngine("unavailable");
-        setSpeechSupported(false);
-        setCommandFeedback(
-          `${reason} Start the Airboard API, or keep using typed commands.`,
-        );
-        attempt += 1;
-        retryTimer = window.setTimeout(loadConfig, configRetryDelayMs(attempt));
-      }); };
+          setSpeechEngine("unavailable");
+          setSpeechSupported(false);
+          setCommandFeedback(
+            config.available
+              ? "This browser can't send your voice to Airo. You can still type commands."
+              : "Airo's voice isn't available right now. You can still type commands.",
+          );
+        })
+        .catch(() => {
+          if (cancelled) {
+            return;
+          }
+          setSpeechEngine("unavailable");
+          setSpeechSupported(false);
+          setCommandFeedback("Airo's voice isn't available right now. Trying again; you can still type commands.");
+          attempt += 1;
+          retryTimer = window.setTimeout(loadConfig, configRetryDelayMs(attempt));
+        });
+    };
     loadConfig();
 
     return () => {
@@ -8403,6 +8347,37 @@ export function AirboardPrototype({
     ],
   );
   rawLandmarkFrameProcessorRef.current = processRawLandmarkFrame;
+  handTrackerCallbacksRef.current = {
+    onResult({ hands, timestampMs, inferenceMs }) {
+      const video = videoRef.current;
+      const rect = canvasRef.current?.getBoundingClientRect();
+      if (!video || !rect) return;
+      processRawLandmarkFrame({
+        hands,
+        timestampMs,
+        inferenceMs,
+        source: "live_hand_landmarker",
+        geometry: {
+          canvasWidth: rect.width,
+          canvasHeight: rect.height,
+          sourceWidth: video.videoWidth,
+          sourceHeight: video.videoHeight,
+          fitMode: "cover",
+          mirrorInput: true,
+          sensitivity,
+        },
+      });
+    },
+    onError(error) {
+      const interactionId = gestureInteractionIdRef.current ?? crypto.randomUUID();
+      gestureInteractionIdRef.current = interactionId;
+      reportGestureInferenceFailure(
+        { interactionId, timestampMs: performance.now(), report: reportGestureTrace },
+        error,
+      );
+      recoverCameraRef.current?.("tracker_error");
+    },
+  };
 
   /**
    * Hold-to-edit and gate housekeeping. Grabbing an element (hand or pointer)
@@ -8475,68 +8450,17 @@ export function AirboardPrototype({
     let lastDetectionAt = 0;
 
     const loop = (timestampMs: number) => {
-      const canvas = canvasRef.current;
       const video = videoRef.current;
-      const tracker = trackerRef.current;
-
-      if (
-        canvas &&
-        video &&
-        tracker &&
-        cameraStatus === "active" &&
-        timestampMs - lastDetectionAt >= 32
-      ) {
+      if (video && timestampMs - lastDetectionAt >= 32) {
         lastDetectionAt = timestampMs;
-        const inferenceStartedAt = performance.now();
-        let hands: DetectedHand[];
-        try {
-          hands = tracker.detect(video, timestampMs);
-        } catch (error) {
-          const interactionId =
-            gestureInteractionIdRef.current ?? crypto.randomUUID();
-          gestureInteractionIdRef.current = interactionId;
-          reportGestureInferenceFailure(
-            {
-              interactionId,
-              timestampMs,
-              report: reportGestureTrace,
-            },
-            error,
-          );
-          recoverCameraRef.current?.("tracker_error");
-          return;
-        }
-        const inferenceMs = performance.now() - inferenceStartedAt;
-        const rect = canvas.getBoundingClientRect();
-        processRawLandmarkFrame({
-          hands,
-          timestampMs,
-          inferenceMs,
-          source: "live_hand_landmarker",
-          geometry: {
-            canvasWidth: rect.width,
-            canvasHeight: rect.height,
-            sourceWidth: video.videoWidth,
-            sourceHeight: video.videoHeight,
-            fitMode: "cover",
-            mirrorInput: true,
-            sensitivity,
-          },
-        });
+        trackerRef.current?.submit(video, timestampMs);
       }
-
       animationFrame = requestAnimationFrame(loop);
     };
 
     animationFrame = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(animationFrame);
-  }, [
-    cameraStatus,
-    processRawLandmarkFrame,
-    sensitivity,
-    reportGestureTrace,
-    stopCamera,
-  ]);
+  }, [cameraStatus]);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -8720,8 +8644,10 @@ export function AirboardPrototype({
   useEffect(() => {
     cameraMountedRef.current = true;
     return () => {
-      // Signal any in-flight startCamera to release what it acquires after its await.
+      // An in-flight camera start or screen share releases what it still acquires.
       cameraMountedRef.current = false;
+      cameraStartRef.current = null;
+      dropTrackerLoad();
       const activeSpeechSession = speechSessionRef.current;
       speechSessionRef.current = null;
       activeSpeechSession?.abort();
@@ -8734,7 +8660,7 @@ export function AirboardPrototype({
       stopMediaStream(screenUnderlayStreamRef.current);
       screenUnderlayStreamRef.current = null;
     };
-  }, []);
+  }, [dropTrackerLoad]);
 
   const handlePointerDown = useCallback(
     (event: ReactPointerEvent<HTMLCanvasElement>) => {
@@ -8811,6 +8737,19 @@ export function AirboardPrototype({
         setGhostElement(null);
         return;
       }
+      if (
+        voiceCoalescer.pending &&
+        liveDrawing.draftedElement((board) => findSceneElementAtPoint(board, point))
+      ) {
+        // Touching a draft makes it real at once, as it is drawn; the next
+        // press picks it up.
+        const joined = liveDrawing.takeJoinedWords();
+        if (joined && voiceCoalescer.offerContinuation(joined)) {
+          extendHeldVoiceCommand(heldVoiceMetaRef.current ?? {});
+        }
+        voiceCoalescer.flush();
+        return;
+      }
       const sceneHit = findSceneElementAtPoint(boardRef.current, point);
       if (event.shiftKey) {
         if (sceneHit) {
@@ -8856,6 +8795,9 @@ export function AirboardPrototype({
       requestMediaAtPoint,
       selectSceneElements,
       toBoardPoint,
+      extendHeldVoiceCommand,
+      liveDrawing,
+      voiceCoalescer,
     ],
   );
 
@@ -9302,6 +9244,9 @@ export function AirboardPrototype({
         persistentSaveStatus={persistentSaveStatus}
         titleError={titleError}
         activeBoardSessionId={activeBoardSessionId}
+        microphone={microphone}
+        microphoneButtonRef={microphoneButtonRef}
+        onMicrophoneButton={pressMicrophoneButton}
         shareButtonRef={shareButtonRef}
         shareMenuOpen={shareMenuOpen}
         setShareMenuOpen={setShareMenuOpen}
@@ -9336,14 +9281,15 @@ export function AirboardPrototype({
         >
           <AiroPanel
             copilotOpen={copilotOpen}
-            speechArmed={speechArmed}
+            microphone={microphone}
             cameraStatus={cameraStatus}
-            voiceDropped={voiceDropped}
-            airoBlockedByBrowser={airoBlockedByBrowser}
-            airoNotAllowed={airoNotAllowed}
+            cameraBlockedHelp={
+              cameraPermission === "denied" && initialPreferences?.videoEnabled !== false && !cameraBlockedMessage
+                ? blockedMediaHelp("camera", navigator.userAgent)
+                : null
+            }
             setCopilotVisibility={setCopilotVisibility}
             speechHeardText={speechHeardText}
-            voiceOffReason={voiceOffReason}
             speechRecognitionStatus={speechRecognitionStatus}
             copilotActivity={copilotActivity}
             commandFeedback={commandFeedback}
@@ -9524,10 +9470,15 @@ export function AirboardPrototype({
           </>
           <BoardNotices
             airoNotice={airoNotice}
+            heardSpeech={
+              liveDrawingOn && (speechRecognitionStatus === "hearing" || speechRecognitionStatus === "interpreting")
+                ? heardCommandText
+                : ""
+            }
             undoToast={undoToast}
             undoLastAction={undoLastAction}
             voiceGate={voiceGate}
-            speechArmed={speechArmed}
+            microphone={microphone}
             cameraStatus={cameraStatus}
             objectGestureState={objectGestureState}
             handCue={handCue}
@@ -9634,8 +9585,6 @@ export function AirboardPrototype({
           recordingNotice={recordingNotice}
           confidenceThreshold={confidenceThreshold}
           setConfidenceThreshold={setConfidenceThreshold}
-          pendingCameraConfidenceRestartRef={pendingCameraConfidenceRestartRef}
-          stopCamera={stopCamera}
           autoSnapConnectors={autoSnapConnectors}
           setAutoSnapConnectors={setAutoSnapConnectors}
         />
@@ -9690,6 +9639,10 @@ function decodeCanvasImage(source: string, signal: AbortSignal): Promise<HTMLIma
   });
 }
 
+
+function prefersReducedMotion(): boolean {
+  return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
 
 function nextAnimationFrame(): Promise<void> {
   return new Promise((resolve) => {

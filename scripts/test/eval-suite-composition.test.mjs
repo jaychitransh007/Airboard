@@ -17,6 +17,7 @@ test("the PR tier runs every blocking offline safety gate", () => {
     "grounded-ambient-negatives",
     "semantic-ambient-negative-replay",
     "provider-event-replay",
+    "live-drawing-replay",
     "seeded-evaluator-faults",
     "canonical-interactions",
   ]) {

@@ -85,6 +85,7 @@ Undo.
 | `interactions/v1.json` | Canonical full-pipeline and cross-modal cases |
 | `voice-intent/` | Production semantic contract seeds and meeting-style negatives |
 | `provider-events/` | Redacted STT/provider protocol replay |
+| `live-drafts/deepgram-flux.v1.json` | Word-by-word speech-service timelines of 448 commands spoken by synthetic voices: what had been heard at each moment, before and after the speaker stopped |
 | `audio/` | Audio scenario contract and restricted-asset manifest |
 | `gesture/` | Landmark replay contract and restricted-asset manifest |
 | `capability-coverage/` | Evidence matrix for shipped actions, nodes, references, channels, gestures, and surfaces |
@@ -151,6 +152,7 @@ Useful focused commands include:
 pnpm eval:interactions
 pnpm eval:contract
 pnpm eval:provider-events
+pnpm eval:live-drawing
 pnpm eval:semantic
 pnpm eval:semantic-negatives
 pnpm eval:audio
@@ -160,6 +162,15 @@ pnpm eval:coverage
 pnpm eval:quality-report
 pnpm eval:quality
 ```
+
+`pnpm eval:live-drawing` plays the recorded word timelines through the real
+router, command hold and live drawing, and measures from the end of the last
+word. It fails when the right drawing takes over 0.1 s typically or 0.35 s in
+the slow case, when more than 3 in 100 commands draw something wrong on the
+way, or when any of the 60 meeting-talk lines draws anything as it was spoken. Two of
+those lines ("make a note", "make it black") may draw when the speaker also
+stops at the worst place right after a command. `--verbose` lists every command
+that did not end as spoken; most of them are misheard names.
 
 `pnpm eval:pr` writes one summary, `artifacts/evals/latest/suite-results.json`,
 and the JSON report of each eval beside it. CI uploads nothing: a failing step

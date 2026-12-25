@@ -1,3 +1,5 @@
+import { shouldRetryCameraStart } from "./cameraRecovery.ts";
+
 export type MediaPermissionKind = "camera" | "microphone";
 export type MediaPermissionState = PermissionState | "unsupported";
 
@@ -20,6 +22,30 @@ export async function queryMediaPermission(
     // media descriptors. In that case we require an explicit user action.
     return "unsupported";
   }
+}
+
+/** Calls `onChange` when the person changes a permission in the browser. Returns the way to stop. */
+export function watchMediaPermissions(
+  onChange: () => void,
+  permissions: PermissionsLike | undefined =
+    typeof navigator === "undefined" ? undefined : navigator.permissions,
+): () => void {
+  const statuses: PermissionStatus[] = [];
+  let stopped = false;
+  for (const name of ["microphone", "camera"]) {
+    // Unsupported in some browsers; the board also looks when it gets focus.
+    Promise.resolve(permissions?.query({ name } as unknown as PermissionDescriptor))
+      .then((status) => {
+        if (!status || stopped) return;
+        status.addEventListener("change", onChange);
+        statuses.push(status);
+      })
+      .catch(() => undefined);
+  }
+  return () => {
+    stopped = true;
+    for (const status of statuses) status.removeEventListener("change", onChange);
+  };
 }
 
 /**
@@ -51,7 +77,8 @@ export function airoStartPlan(input: {
  * test stream so each input opens its own. Returns, per kind, whether nothing
  * now stands in its way (kinds not asked for are true). A refusal covers both;
  * a missing device only the kind that is missing, so a laptop without a camera
- * still gets voice.
+ * still gets voice. A camera another app is using is not in the way: the board
+ * keeps trying it.
  */
 export async function requestMediaAccess(
   ask: MediaKinds,
@@ -73,10 +100,13 @@ export async function requestMediaAccess(
   if (both === true) return { audio: true, video: true };
   const name = (both as { name?: unknown } | null)?.name;
   const refused = name === "NotAllowedError" || name === "SecurityError";
-  if (refused || !(ask.audio && ask.video)) return unblocked;
+  if (refused) return unblocked;
+  const askedForBoth = ask.audio && ask.video;
+  const microphone = askedForBoth ? await attempt({ audio: true, video: false }) : both;
+  const camera = askedForBoth ? await attempt({ audio: false, video: true }) : both;
   return {
-    audio: (await attempt({ audio: true, video: false })) === true,
-    video: (await attempt({ audio: false, video: true })) === true,
+    audio: !ask.audio || microphone === true,
+    video: !ask.video || camera === true || shouldRetryCameraStart(camera, true),
   };
 }
 

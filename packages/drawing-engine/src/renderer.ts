@@ -88,6 +88,11 @@ export type BoardRenderOptions = {
    * of a shape that is about to be created. It is never part of the board.
    */
   ghostElement?: BoardSceneElement | null;
+  /**
+   * How solid to draw an active element, 0 to 1 by element id. An element not
+   * listed is fully drawn. Deleted elements keep their own faint look.
+   */
+  elementOpacity?: ReadonlyMap<string, number>;
   /** Suppress collaboration cursors in audience-facing renders. */
   hideCursors?: boolean;
   /** Draw local dark glass behind diagram clusters without dimming the full underlay. */
@@ -238,7 +243,7 @@ function renderBoardContent(
     drawSceneElement(
       context,
       element,
-      element.status === "deleted" ? 0.12 : 1,
+      elementAlpha(element, options.elementOpacity),
       {
         ...(options.resolvedImages ? { resolvedImages: options.resolvedImages } : {}),
         ...(state.elements ? { elements: state.elements } : {}),
@@ -294,6 +299,15 @@ function renderBoardContent(
   if (options.view) {
     context.restore();
   }
+}
+
+function elementAlpha(
+  element: BoardSceneElement,
+  opacity: ReadonlyMap<string, number> | undefined,
+): number {
+  if (element.status === "deleted") return 0.12;
+  // A canvas ignores an alpha outside 0 to 1 and would draw the element solid.
+  return Math.min(1, Math.max(0, opacity?.get(element.id) ?? 1));
 }
 
 /** Stable z-order for every canonical scene element. */

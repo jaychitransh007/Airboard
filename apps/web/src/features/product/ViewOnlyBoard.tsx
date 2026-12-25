@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AirboardApiError, airboardApi } from "../../platform/api";
 import { useAirboardAuth } from "../../platform/auth";
 import { AIRBOARD_API_URL } from "../../platform/config";
@@ -20,15 +20,25 @@ const READ_ONLY_NOTICE = "Your role in this workspace lets you view boards, not 
 export function ViewOnlyBoard({ boardId }: { boardId?: string | undefined }) {
   const auth = useAirboardAuth();
   const accessToken = auth.accessToken;
+  const accessTokenRef = useRef(accessToken);
+  accessTokenRef.current = accessToken;
+  const loadedRef = useRef<string | null>(null);
   const [board, setBoard] = useState<SavedBoard | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   useDocumentTitle(board?.title);
 
   useEffect(() => {
-    if (!accessToken || !boardId) return;
+    // Once per board: the sign-in token changes every hour, and a failed
+    // request then must not take away the board on screen.
+    if (!accessToken || !boardId || loadedRef.current === boardId) return;
     let active = true;
     airboardApi<{ board: SavedBoard }>(`/boards/${encodeURIComponent(boardId)}`, { accessToken })
-      .then((result) => active && setBoard(result.board))
+      .then((result) => {
+        if (!active) return;
+        loadedRef.current = boardId;
+        setFailure(null);
+        setBoard(result.board);
+      })
       .catch((caught) => active && setFailure(caught instanceof AirboardApiError ? caught.code : "BOARD_LOAD_FAILED"));
     return () => { active = false; };
   }, [accessToken, boardId]);
@@ -40,7 +50,7 @@ export function ViewOnlyBoard({ boardId }: { boardId?: string | undefined }) {
     : []), [board, state]);
   // Board pictures are members-only, so they load with the person's sign-in.
   const loadImage = useCallback(async (url: string, signal: AbortSignal) => {
-    const response = await fetch(url, { headers: { Authorization: `Bearer ${accessToken ?? ""}` }, signal });
+    const response = await fetch(url, { headers: { Authorization: `Bearer ${accessTokenRef.current ?? ""}` }, signal });
     if (!response.ok) throw new Error("BOARD_ASSET_DOWNLOAD_FAILED");
     const objectUrl = URL.createObjectURL(await response.blob());
     try {
@@ -48,7 +58,7 @@ export function ViewOnlyBoard({ boardId }: { boardId?: string | undefined }) {
     } finally {
       URL.revokeObjectURL(objectUrl);
     }
-  }, [accessToken]);
+  }, []);
 
   if (!boardId || failure) {
     return (

@@ -1,5 +1,6 @@
 export * from "./classifier.ts";
 export * from "./grabStrength.ts";
+export * from "./handTrackerClient.ts";
 export * from "./hybridGestureController.ts";
 export * from "./mapper.ts";
 export * from "./mediapipe.ts";

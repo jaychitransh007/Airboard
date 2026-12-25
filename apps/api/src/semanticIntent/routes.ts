@@ -28,9 +28,9 @@ import { createDailyUsage } from "../dailyUsage";
 const DETERMINISTIC_SEMANTIC_PROVIDER = "airboard-deterministic";
 const EXISTING_BOARD_FAN_IN_MODEL = "existing-board-fan-in-v1";
 
-/** How long a spoken turn, once charged, is not charged again. */
-const CHARGED_TURN_WINDOW_MS = 5 * 60_000;
-const CHARGED_TURN_MAX_KEYS = 10_000;
+/** How long a turn whose charge bought nothing may try again on that charge. */
+const UNSPENT_CHARGE_WINDOW_MS = 5 * 60_000;
+const UNSPENT_CHARGE_MAX_KEYS = 10_000;
 
 /**
  * How long an organization's active entitlement, once seen, is trusted
@@ -60,6 +60,11 @@ export function createRecentKeys(windowMs: number, maxKeys: number, now: () => n
       seenAt.delete(key);
       seenAt.set(key, now());
       prune();
+    },
+    /** Whether the key was there; it no longer is. */
+    take(key: string): boolean {
+      prune();
+      return seenAt.delete(key);
     },
   };
 }
@@ -92,7 +97,7 @@ export function registerSemanticIntentRoutes(
     },
   );
 
-  const chargedTurns = createRecentKeys(CHARGED_TURN_WINDOW_MS, CHARGED_TURN_MAX_KEYS);
+  const unspentCharges = createRecentKeys(UNSPENT_CHARGE_WINDOW_MS, UNSPENT_CHARGE_MAX_KEYS);
   const entitledOrganizations = createRecentKeys(ENTITLEMENT_CACHE_TTL_MS, ENTITLEMENT_CACHE_MAX_KEYS);
 
   server.get("/intent/config", async () => publicSemanticIntentConfig(config.semanticIntent));
@@ -225,15 +230,16 @@ export function registerSemanticIntentRoutes(
     // built-in command grammar.
     // The cool-down is temporary, so it has its own code: the app says
     // "back in a few seconds", not "not configured".
-    const breakerWaitMs = breaker.retryAfterMs();
-    if (breakerWaitMs !== null) {
-      reply.header("Retry-After", Math.max(1, Math.ceil(breakerWaitMs / 1_000)));
+    const coolingDown = (waitMs: number) => {
+      reply.header("Retry-After", Math.max(1, Math.ceil(waitMs / 1_000)));
       return reply.code(503).send({
         error: "SEMANTIC_INTENT_COOLING_DOWN",
         message: "Airo's planner is pausing after repeated failures and will be back shortly.",
-        retryAfterMs: breakerWaitMs,
+        retryAfterMs: waitMs,
       });
-    }
+    };
+    const breakerWaitMs = breaker.peekRetryAfterMs();
+    if (breakerWaitMs !== null) return coolingDown(breakerWaitMs);
 
     // Claim a provider slot before charging, so a request refused as busy
     // costs no one's allowance.
@@ -245,18 +251,16 @@ export function registerSemanticIntentRoutes(
     // A person's daily allowance and the service's daily total hold across
     // instances, so neither one account nor many can run up the model bill.
     // Built-in commands never reach here.
-    // The app retries a command at most once, and only when the planner
-    // certainly did not run it; even so, the same spoken turn is charged at
-    // most once in a short window.
+    // Every call to the model is charged, whatever turn it says it belongs to:
+    // the caller picks the turn's name, so a turn that was free once charged
+    // was free for ever. Only a charge the provider refused to serve (and so
+    // did not bill) carries over, to that turn's next call.
     const chargeKey = context ? `${context.profileId}:${parsed.value.voiceTurnId}` : null;
-    const alreadyCharged = chargeKey !== null && chargedTurns.has(chargeKey);
+    const prepaid = chargeKey !== null && unspentCharges.take(chargeKey);
     const allowance =
-      context && !alreadyCharged
+      context && !prepaid
         ? await usage.consume(context.profileId, "airo_commands", 1)
         : "allowed";
-    if (chargeKey !== null && !alreadyCharged && allowance === "allowed") {
-      chargedTurns.remember(chargeKey);
-    }
     if (allowance !== "allowed") {
       activeRequests = Math.max(0, activeRequests - 1);
       return reply.code(429).send(
@@ -270,6 +274,14 @@ export function registerSemanticIntentRoutes(
               message: "Airo has reached today's limit for everyone in the pilot. Built-in commands still work, and Airo is back at midnight UTC.",
             },
       );
+    }
+    // Asked for only now: after an outage one call is let through to try the
+    // provider, and a request refused above must not use it up.
+    const trialWaitMs = breaker.retryAfterMs();
+    if (trialWaitMs !== null) {
+      activeRequests = Math.max(0, activeRequests - 1);
+      if (chargeKey !== null) unspentCharges.remember(chargeKey);
+      return coolingDown(trialWaitMs);
     }
 
     const abortController = new AbortController();
@@ -327,6 +339,10 @@ export function registerSemanticIntentRoutes(
       else breaker.recordSuccess();
       const providerError =
         normalizedError instanceof SemanticIntentProviderError ? normalizedError : null;
+      // An error status means the provider answered without running the model.
+      if (chargeKey !== null && providerError?.upstreamStatus !== undefined) {
+        unspentCharges.remember(chargeKey);
+      }
       const failureLog = {
         err: normalizedError,
         voiceTurnId: parsed.value.voiceTurnId,

@@ -47,6 +47,7 @@ export const prSteps = [
     args: ["scripts/eval-semantic-negatives.mjs", "--replay"],
   },
   { id: "provider-event-replay", args: ["scripts/eval-provider-events.mjs"] },
+  { id: "live-drawing-replay", args: ["scripts/eval-live-drafts.mjs"] },
   { id: "seeded-evaluator-faults", args: ["scripts/eval-seeded-faults.mjs"] },
   {
     id: "canonical-interactions",

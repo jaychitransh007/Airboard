@@ -49,12 +49,23 @@ export async function signIn(
   return api;
 }
 
+/** Renews the sign-in as Supabase does every hour: the same person, a new token. */
+export async function renewSignIn(page: Page) {
+  const renewed = page.waitForResponse((response) => response.url() === `${API_ORIGIN}/auth/development`);
+  await page.evaluate(() => (window as unknown as { __airboardRenewSignIn(): Promise<void> }).__airboardRenewSignIn());
+  await renewed;
+}
+
 export class StandInControlPlane {
   readonly boards = new Map<string, StoredBoard>();
   readonly links: StoredLink[] = [];
   readonly invitations: StoredInvitation[] = [];
   /** Every saved board state, in order, as the page sent it. */
   readonly saves: Array<{ boardId: string; version: number; state: unknown }> = [];
+  /** While true, loading a board fails the way a database blip does. */
+  boardLoadsFail = false;
+  /** "lose the answer": the save is stored, but the network drops before the page hears so. */
+  boardSaves: "work" | "fail" | "lose the answer" = "work";
 
   constructor(readonly profileId: string, seeds: SavedBoardSeed[]) {
     for (const seed of seeds) {
@@ -153,13 +164,21 @@ export class StandInControlPlane {
         }));
       return json(route, 200, { boards });
     }
+    if (path.length === 1 && method === "POST") {
+      const id = randomUUID();
+      const created = { id, title: String(body().title), ownerProfileId: this.profileId, state: null, version: 0, visibility: "private" as const, updatedAt: new Date().toISOString() };
+      this.boards.set(id, created);
+      return json(route, 201, { board: this.boardRow(created) });
+    }
     const board = path[1] ? this.boards.get(path[1]) : undefined;
     if (!board) return json(route, 404, { error: "BOARD_NOT_FOUND" });
     if (path.length === 2 && method === "GET") {
+      if (this.boardLoadsFail) return json(route, 503, { error: "BOARD_LOAD_FAILED" });
       return json(route, 200, { board: { ...this.boardRow(board), owner_profile_id: board.ownerProfileId, latest_state: board.state } });
     }
     if (path.length === 2 && method === "PATCH") {
       const change = body();
+      if (this.boardSaves === "fail") return json(route, 500, { error: "BOARD_SAVE_FAILED" });
       if (change.state !== undefined) {
         if (change.version !== board.version + 1) {
           return json(route, 409, { error: "BOARD_VERSION_CONFLICT", latestVersion: board.version });
@@ -171,6 +190,7 @@ export class StandInControlPlane {
       if (typeof change.title === "string") board.title = change.title;
       if (change.visibility === "private" || change.visibility === "organization") board.visibility = change.visibility;
       board.updatedAt = new Date().toISOString();
+      if (this.boardSaves === "lose the answer") return route.abort("connectionreset");
       const { id, title, latest_version, visibility, updated_at } = this.boardRow(board);
       return json(route, 200, { board: { id, title, latest_version, visibility, updated_at } });
     }

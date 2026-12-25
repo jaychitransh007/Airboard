@@ -1,7 +1,8 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page, type Response } from "@playwright/test";
 import { launchOptionsWith } from "./support/launchOptions";
+import type { AirboardTestWindow } from "./support/testHooks";
 
 /**
  * E2E path: the browser security headers (threat model W-1, set in
@@ -58,6 +59,16 @@ function cspDirectives(header: string | undefined): Record<string, string[]> {
       const [name = "", ...sources] = directive.trim().split(/\s+/);
       return [name, sources];
     }),
+  );
+}
+
+/** How many camera frames MediaPipe has answered for, whether or not it saw a hand. */
+async function detections(page: Page): Promise<number> {
+  return page.evaluate(
+    () =>
+      (window as unknown as Partial<AirboardTestWindow>).__airboardTestHooks
+        ?.getInteractionDiagnostics()
+        .gestureTrace.filter((event) => event.stage === "perception_health" && event.data.status === "ok").length ?? 0,
   );
 }
 
@@ -165,6 +176,35 @@ test("the camera, MediaPipe hand tracking and Airo's microphone worklet run unde
   expect(await violations()).toEqual([]);
 });
 
+test("hand tracking runs in a worker of this build, under the page's policy", async ({ page, baseURL }) => {
+  const violations = await recordCspViolations(page);
+  const responses: Response[] = [];
+  page.on("response", (response) => responses.push(response));
+  // Without its worker, hand tracking quietly runs on the main thread and the
+  // board looks the same. So look for the worker itself.
+  const workerStarted = page.waitForEvent("worker", { timeout: 45_000 });
+  const board = await page.goto("/?testStandalone=1");
+  await page.getByRole("button", { name: "Got it" }).click();
+  const worker = await workerStarted;
+  expect(new URL(worker.url()).origin).toBe(baseURL);
+  expect(new URL(worker.url()).pathname).toMatch(/^\/_next\/static\//);
+
+  // Detections reach the board, and still come from this worker: a tracker
+  // that fell back to the main thread has ended it.
+  await expect.poll(() => detections(page), { timeout: 45_000 }).toBeGreaterThanOrEqual(3);
+  expect(page.workers()).toContain(worker);
+
+  // A worker follows the policy of its own script, not the page's. The same
+  // connect-src keeps MediaPipe's usage log on the device.
+  const script = responses.find((response) => response.url() === worker.url());
+  const [workerPolicy, boardPolicy] = [script, board].map((response) =>
+    cspDirectives(response?.headers()["content-security-policy"]),
+  );
+  expect(workerPolicy!["connect-src"]).toEqual(boardPolicy!["connect-src"]);
+
+  expect(await violations()).toEqual([]);
+});
+
 test("an injected inline script does not run", async ({ page }) => {
   const violations = await recordCspViolations(page);
   await page.goto("/");
@@ -182,8 +222,12 @@ test("an injected inline script does not run", async ({ page }) => {
 
 test("no origin may frame any page, Meet included", async ({
   page,
+  context,
   baseURL,
 }) => {
+  // Else Chrome refuses to load a local server into a public page at all, and
+  // this passes whatever our headers say.
+  await context.grantPermissions(["local-network-access"]);
   const framing = (src: string) =>
     `<!doctype html><title>frame test</title><iframe name="target" src="${baseURL}${src}"></iframe>`;
   await page.route("https://meet.google.com/**", (route) =>
@@ -195,8 +239,9 @@ test("no origin may frame any page, Meet included", async ({
 
   async function frameLoads(top: string, src: string): Promise<boolean> {
     await page.goto(`${top}/frame?src=${encodeURIComponent(src)}`);
+    // A frame has no name until its first navigation is over.
+    await expect.poll(() => page.frame({ name: "target" })).not.toBeNull();
     const frame = page.frame({ name: "target" });
-    expect(frame).not.toBeNull();
     await frame!.waitForLoadState("domcontentloaded");
     // A refused frame is replaced by Chrome's error page.
     return frame!.url().startsWith(baseURL!);

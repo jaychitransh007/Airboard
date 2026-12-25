@@ -7,6 +7,7 @@ import {
   VOICE_ANSWER_WINDOW_MS,
   VOICE_COALESCE_ACTIVITY_HOLD_MS,
   VOICE_COALESCE_HOLD_MS,
+  VOICE_COALESCE_CONTINUATION_MAX_HOLD_MS,
   VOICE_COALESCE_MAX_HOLD_MS,
   VOICE_COALESCE_LATE_GATED_FINAL_MS,
   VOICE_COALESCE_TRAILING_GRACE_MS,
@@ -15,8 +16,10 @@ import {
   VoiceCommandRouter,
   coalescerInterimText,
   isAnswerShapedUtterance,
+  wordsToShow,
   isBoardFollowUpUtterance,
   isCommandContinuationUtterance,
+  soundsMeantForAiro,
 } from "../src/features/board/voiceCommandRouter.ts";
 import { isCompleteLocalEditCommand } from "../src/features/board/immediateVoiceCommands.ts";
 
@@ -399,6 +402,8 @@ test("answer window ignores asides and long talk, and closes after one answer", 
     "hmm let me think about that",
     "sorry Bob, go ahead",
     "I'm not sure we should even have that service in the diagram at all honestly",
+    "We should let Priya go",
+    "Between us, we may lose the Meridian contract",
   ]) {
     assert.equal(router.handleFinalTranscript(aside).decisions.length, 0, aside);
     assert.equal(router.windows.answerOpen, true, `${aside} leaves the question open`);
@@ -1045,4 +1050,242 @@ test("onHold fires for a new held command, on a merge and on a gate change, neve
   coalescer.push(gatedDecision("add a user"));
   coalescer.push(gatedDecision("called Priya"));
   assert.deepEqual(holds.slice(-2), ["add a user", "add a user called Priya"]);
+});
+
+test("peek says what a final would do, on any channel, and changes nothing", () => {
+  const cases = [
+    ["wake", "Airo, add a circle here", () => {}],
+    ["wake", "Hey Airo, add a database and connect it to the API", () => {}],
+    ["wake", "so then Airo, delete the queue", () => {}],
+    ["gate", "add a circle here", ({ router }) => {
+      router.openGate("ptt");
+      router.noteSpeechActivity();
+    }],
+    ["follow-up", "connect it to the API", ({ router }) => {
+      router.handleFinalTranscript("Airo, add a database");
+      router.noteCommandSettled();
+    }],
+    ["nothing", "we should add a database next week", () => {}],
+    ["nothing", "Airo", () => {}],
+  ];
+  for (const [channel, transcript, prepare] of cases) {
+    const peeked = makeRouter();
+    const plain = makeRouter();
+    prepare(peeked);
+    prepare(plain);
+    const words = transcript.split(" ");
+    let last = [];
+    words.forEach((_, index) => {
+      last = peeked.router.peek(words.slice(0, index + 1).join(" "));
+    });
+    const { decisions } = plain.router.handleFinalTranscript(transcript);
+    assert.deepEqual(last, decisions, transcript);
+    assert.equal(decisions.length > 0, channel !== "nothing", transcript);
+    assert.deepEqual(peeked.router.handleFinalTranscript(transcript).decisions, decisions, `${transcript}, after peeking`);
+  }
+
+  // Said before the command, the name alone still addresses the next sentence.
+  const { router } = makeRouter();
+  router.handleFinalTranscript("Airo");
+  assert.equal(router.peek("add a circle").length, 1);
+  assert.equal(router.peek("add a circle").length, 1, "peeking didn't use the name up");
+  assert.equal(router.handleFinalTranscript("add a circle").decisions.length, 1);
+});
+
+test("previewContinuation reads like the merge it announces, and leaves the hold alone", () => {
+  const { coalescer, flushed, holds, tick } = makeCoalescer();
+  assert.equal(coalescer.previewContinuation("called Orders"), null, "nothing is held");
+  coalescer.push(wakeDecision("add a database"));
+  const preview = coalescer.previewContinuation("Called Orders.");
+  assert.equal(preview.command, "add a database called Orders.");
+  assert.equal(coalescer.pending.command, "add a database");
+  assert.equal(coalescer.previewContinuation("we ship on Friday"), null);
+  assert.equal(coalescer.previewContinuation("Airo, called Orders"), null, "a new command");
+  assert.equal(holds.length, 1);
+
+  coalescer.offerContinuation("Called Orders.");
+  assert.equal(coalescer.pending.command, preview.command);
+  tick(VOICE_COALESCE_HOLD_MS);
+  assert.equal(flushed[0].transcript, preview.transcript);
+});
+
+test("only live drawing keeps a command held past the limit, and only for its own continuation", () => {
+  for (const [liveDrawing, words, ran] of [
+    [true, "called customer orders archive", "add a database called customer orders archive"],
+    [false, "called customer orders archive", "add a database"],
+    [true, "so what did everyone do on the weekend", "add a database"],
+  ]) {
+    const { coalescer, flushed, tick } = makeCoalescer({ liveDrawing: () => liveDrawing });
+    coalescer.push(wakeDecision("add a database"));
+    for (let ms = 0; ms < VOICE_COALESCE_MAX_HOLD_MS + 1_000; ms += 500) {
+      coalescer.noteSpeechActivity(words);
+      tick(500);
+    }
+    coalescer.offerContinuation(words);
+    tick(VOICE_COALESCE_CONTINUATION_MAX_HOLD_MS);
+    assert.deepEqual(flushed.map(({ command }) => command), [ran]);
+  }
+});
+
+test("only live drawing goes by when a follow-up began, and never reopens a closed window", () => {
+  for (const [liveDrawing, routed] of [[true, 1], [false, 0]]) {
+    let clock = 100_000;
+    const router = new VoiceCommandRouter({ now: () => clock, liveDrawing: () => liveDrawing });
+    const say = (words, ms) => {
+      router.noteSpeechActivity();
+      clock += ms;
+      router.noteSpeechActivity();
+      return router.handleFinalTranscript(words).decisions.length;
+    };
+    router.handleFinalTranscript("Airo, add a queue");
+    clock += VOICE_FOLLOW_UP_WINDOW_MS - 500;
+    assert.equal(say("make it red", 1_500), routed);
+
+    router.handleFinalTranscript("Airo, add a queue");
+    clock += 1_000;
+    router.noteSpeechActivity();
+    router.closeFollowUpWindow();
+    assert.equal(router.handleFinalTranscript("make it red").decisions.length, 0);
+    clock += VOICE_FOLLOW_UP_WINDOW_MS + 500;
+    assert.equal(say("make it red", 500), 0, "began too late");
+
+    // The same for a command after "Airo" and a pause, which counts for 10 s.
+    router.handleFinalTranscript("Airo");
+    clock += 9_000;
+    assert.equal(say("add a database called customer orders", 2_000), routed);
+  }
+});
+
+test("continuesHeldCommand has the last word on what joins a held command", () => {
+  const asked = [];
+  let answer = false;
+  const { coalescer, flushed, tick } = makeCoalescer({
+    continuesHeldCommand: (held, text, verdict) => {
+      asked.push([held, text, verdict]);
+      return answer;
+    },
+  });
+  coalescer.push(wakeDecision("add a database"));
+  assert.equal(coalescer.offerContinuation("next to the user"), false);
+  answer = true;
+  assert.equal(coalescer.offerContinuation("Orders"), true);
+  assert.equal(coalescer.offerContinuation("No, thanks"), true);
+  assert.deepEqual(asked.map(([, text, verdict]) => [text, verdict]), [
+    ["next to the user", "joins"],
+    ["Orders", "unclear"],
+    ["No, thanks", "refused"],
+  ]);
+  tick(VOICE_COALESCE_HOLD_MS);
+  assert.deepEqual(flushed.map(({ command }) => command), ["add a database Orders No, thanks"]);
+});
+
+test("a turn's name tells a late interim apart after the turn numbers start again", () => {
+  assert.equal(coalescerInterimText("Airo, add a", "1.1:0", "1.1:0"), undefined);
+  assert.equal(coalescerInterimText("Airo, add a", "1.2:0", "1.1:0"), "Airo, add a");
+});
+
+test("a board command without Airo's name is noticed, and meeting talk never is", () => {
+  for (const said of [
+    "Add a cache next to the API.",
+    "Connect the user to the database.",
+    "Can you add a queue?",
+    // "Airo, add a cache" as the speech service often hears it.
+    "It will add a cache.",
+    "It'll add two boxes.",
+    "Hey. I will add a cache.",
+  ]) {
+    assert.equal(soundsMeantForAiro(said), true, said);
+  }
+  for (const said of [
+    "Euro, make it red.",
+    "Error, connect the user to the database.",
+    "It will connect the user to the database.",
+    "Delete the cache.",
+  ]) {
+    assert.equal(soundsMeantForAiro(said), true, said);
+  }
+  for (const said of [
+    ...MEETING_NEGATIVES,
+    "The second one.", "Undo.", "Make it red.", "It will ship on Friday.",
+    "I'll add the user to the group.",
+    "I'll call the client back.",
+    "Clear the cache and try again.",
+    "Create a user in staging and try it yourself.",
+    "Remove the server from the pool first.",
+    "Put the user first and the rest follows.",
+    "Make the client happy.",
+    "Change the API key.",
+    "It will show the user an error.",
+    "Error. Undo.",
+    "Error, remove the cache and try again.",
+    "Error, put it on the list.",
+  ]) {
+    assert.equal(soundsMeantForAiro(said), false, said);
+  }
+});
+
+test("an answer that picks something on the board is taken, whatever words it holds", () => {
+  for (const answer of [
+    "Yes, the email service please", "The one you just made", "The last one you added",
+    "The one we just added", "Yes, that's the one we want", "Let’s go with the second one",
+    "Next to the customer database", "To the right of customers", "The shipping service on the right",
+    "I mean the customer database", "From the user to the invoice service", "It is the payments database",
+    "Sure, the billing service", "Orders", "Customer orders", "The label is Payments", "Both of them please",
+    "Yes", "Red", "The first one", "Billing, I think.", "Call it Checkout",
+    "It should be Orders.", "Yes, it should be Orders.", "The label should be Orders.", "Sure, call it Orders.",
+    "Perfect, make it red.", "Sure thing, make it the database.", "Can you connect it to the cache?",
+    "Could you do the first one?", "Either will do.", "The API should connect to the database.",
+    "Thanks, the billing one.", "The database is fine.",
+  ]) {
+    assert.equal(isAnswerShapedUtterance(answer), true, answer);
+  }
+});
+
+test("talk to the room is not the answer, and leaves the question open", () => {
+  for (const talk of [
+    "Yeah, that makes sense.", "He is going to resign soon I think.", "Bob got fired.",
+    "The salary is ninety thousand.", "The board wants the CEO out by March.", "Okay, thanks everyone.",
+    "No problem.", "Can everyone see this?", "Sounds good.", "I agree.", "Good point.",
+    "The client we lost last quarter.", "The decision we made on layoffs.", "The server at the restaurant was rude.",
+    "He quit.", "One moment.", "There's someone at the door.",
+    "Between us, we may lose the Meridian contract",
+  ]) {
+    const { router } = makeRouter();
+    router.openAnswerWindow();
+    assert.deepEqual(router.handleFinalTranscript(talk).decisions, [], talk);
+    assert.equal(router.handleFinalTranscript("The billing service.").decisions[0]?.channel, "answer", talk);
+  }
+});
+
+test("calling a person or connecting with one is not a board edit", () => {
+  for (const talk of [
+    "Call Priya and tell her the contract is dead", "Call Bob about his salary",
+    "Connect with Priya about her visa", "And then call Dana", "Call the client about this", "Call them back",
+  ]) {
+    assert.equal(isBoardFollowUpUtterance(talk), false, talk);
+  }
+  for (const edit of ["Call it Payments", "call the box Orders", "connect with the database", "name this Dana",
+    "Connect with arrows", "Connect with both", "Name everything Worker", "Name all of them Worker"]) {
+    assert.equal(isBoardFollowUpUtterance(edit), true, edit);
+  }
+});
+
+test("only the part of a command that is about the drawing is shown", () => {
+  for (const [command, shown] of [
+    ["add a user. Okay so moving on we need to talk about Priya's salary.", "add a user"],
+    ["add a user. Bob, the Meridian contract is lost.", "add a user"],
+    ["add a user okay so we need to talk about Priya's salary", "add a user"],
+    ["add a user. Make it red. Priya is leaving. Add a queue.", "add a user. Make it red"],
+    ["add a database. Called Orders. Next to the API.", "add a database. Called Orders. Next to the API"],
+    ["users sign in through the auth service. It checks the user database.", "users sign in through the auth service. It checks the user database"],
+    ["add a queue", "add a queue"],
+    ["add a database. The client is suing us.", "add a database"],
+    ["Okay. Login goes to the dashboard.", "Login goes to the dashboard"],
+    ["add a user on the right so they can log in", "add a user on the right so they can log in"],
+  ]) {
+    assert.equal(wordsToShow(command), shown);
+  }
+  // Still being said: "add Priya to the invite" looks like an edit until its last word.
+  assert.equal(wordsToShow("add a user. Add Priya to the", { finished: false }), "add a user");
+  assert.equal(wordsToShow("add a user. Add a queue. And", { finished: false }), "add a user. Add a queue");
 });

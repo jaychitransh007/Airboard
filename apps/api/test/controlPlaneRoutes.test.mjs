@@ -439,6 +439,20 @@ test("metadata-only board patches need no version and missing boards stay 404", 
   assert.equal(missing.json().error, "BOARD_NOT_FOUND");
 });
 
+test("a database fault while loading a board isn't reported as a missing board", async (t) => {
+  let down = false;
+  const client = createFakeSupabase({ boards: [boardRow()] }, {
+    fail: (table) => (down && table === "boards" ? { message: "database unavailable" } : null),
+  });
+  const server = await buildApp(t, client);
+  const load = () => server.inject({ method: "GET", url: `/boards/${BOARD}`, headers: { authorization: "Bearer owner" } });
+  assert.equal((await load()).statusCode, 200);
+  down = true;
+  const failed = await load();
+  assert.equal(failed.statusCode, 503);
+  assert.equal(failed.json().error, "BOARD_LOAD_FAILED");
+});
+
 const DAY = 86_400_000;
 
 function lifecycleTables() {

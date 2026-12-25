@@ -255,7 +255,7 @@ export function SceneContextToolbar({
     return (
       <aside
         ref={surfaceRef}
-        className={`${styles.surface} ${styles.compact}`}
+        className={`scene-context-toolbar ${styles.surface} ${styles.compact}`}
         style={surfaceStyle}
         aria-label={`${KIND_LABELS[selected.kind]} properties`}
         data-element-kind={selected.kind}
@@ -304,7 +304,7 @@ export function SceneContextToolbar({
   return (
     <aside
       ref={surfaceRef}
-      className={styles.surface}
+      className={`scene-context-toolbar ${styles.surface}`}
       style={surfaceStyle}
       aria-label={`${KIND_LABELS[selected.kind]} properties`}
       data-element-kind={selected.kind}

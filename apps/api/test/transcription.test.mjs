@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { loadTranscriptionConfig } from "../src/config.ts";
+import { AudioPositionMap } from "../src/transcription/audioPositions.ts";
 import {
   acceptDeepgramFinal,
   buildDeepgramFluxConfigureMessage,
@@ -32,6 +33,7 @@ test("loads provider and model configuration without exposing the server API key
     defaultModel: "flux-general-multi",
     allowedModels: ["flux-general-en", "flux-general-multi"],
     dynamicKeyterms: true,
+    features: { liveDrawing: true, handTrackingWorker: true },
   });
   assert.equal(JSON.stringify(publicConfig).includes("server-secret"), false);
 
@@ -315,6 +317,119 @@ test("translates Flux updates and final turns with stable deduplication keys", (
   assert.equal(acceptDeepgramFinal(seen, "turn:3"), true);
   assert.equal(acceptDeepgramFinal(seen, "turn:3"), false);
   assert.equal(acceptDeepgramFinal(seen, "turn:4"), true);
+});
+
+test("reads where the last word ended and why the turn did, from strings or numbers", () => {
+  const turn = (fields) =>
+    translateDeepgramFluxMessage(
+      JSON.stringify({ type: "TurnInfo", event: "EndOfTurn", turn_index: 0, transcript: "Airo undo", ...fields }),
+    ).events[0];
+  const base = { type: "final", transcript: "Airo undo", turnIndex: 0, providerEvent: "EndOfTurn" };
+  assert.deepEqual(
+    turn({ words: [{ end: 0.4 }, { word: "undo", start: 0.5, end: 1.2800001 }], audio_window_end: "1.52", trigger: "model" }),
+    { ...base, lastWordEndMs: 1_280, audioEndMs: 1_520, trigger: "model" },
+  );
+  assert.deepEqual(turn({ words: [{ end: "0.96" }], audio_window_end: 1 }), { ...base, lastWordEndMs: 960, audioEndMs: 1_000 });
+  // Only the last word will do, and anything that isn't a number is left out.
+  for (const end of [undefined, null, "", " ", "soon", "Infinity", {}]) {
+    assert.deepEqual(turn({ words: [{ end: 0.4 }, { end }], audio_window_end: end, trigger: 7 }), base);
+  }
+  assert.deepEqual(turn({ words: [], trigger: "" }), base);
+
+  // A trigger belongs to an ended turn.
+  const update = translateDeepgramFluxMessage(
+    JSON.stringify({ type: "TurnInfo", event: "Update", transcript: "Airo", trigger: "model" }),
+  );
+  assert.deepEqual(update.events, [{ type: "partial", transcript: "Airo", providerEvent: "Update" }]);
+});
+
+test("reads the model Flux serves only when Connected names it", () => {
+  const connected = (model_info) => translateDeepgramFluxMessage(JSON.stringify({ type: "Connected", model_info }));
+  assert.equal(connected([{ uuid: "u", name: "flux-general-en-v1.0" }]).servedModel, "flux-general-en-v1.0");
+  for (const modelInfo of [undefined, null, [], [null], [{ uuid: "u" }], "flux-general-en-v1.0"]) {
+    assert.equal("servedModel" in connected(modelInfo), false);
+  }
+});
+
+test("maps a provider stream's audio positions onto the browser's", () => {
+  const map = new AudioPositionMap();
+  assert.equal(map.receivedEnd(10), null, "nothing sent yet");
+  map.sentPrimer(100);
+  map.sent(80, 1_000);
+  map.sent(80, 1_080);
+  // 80 bytes received at 1160 were dropped.
+  map.sent(80, 1_240);
+  assert.equal(map.receivedEnd(100), null, "our own silence");
+  assert.equal(map.receivedEnd(101), 1_001);
+  assert.equal(map.receivedEnd(260), 1_160, "an end at the gap stays before it");
+  assert.equal(map.receivedEnd(261), 1_241);
+  assert.equal(map.receivedEnd(9_999), 1_320, "never past the audio sent");
+
+  // Every other frame dropped, for a long time: old marks go, new ones hold.
+  for (let frame = 0; frame < 5_000; frame += 1) map.sent(80, 2_000 + frame * 160);
+  assert.equal(map.receivedEnd(340 + 5_000 * 80), 2_000 + 4_999 * 160 + 80);
+  assert.equal(map.receivedEnd(101), null);
+});
+
+test("dials a second Deepgram address only when it is another one", () => {
+  const addresses = (env) => {
+    const config = loadTranscriptionConfig(env);
+    return [config.providerWebSocketUrl, config.fallbackWebSocketUrl];
+  };
+  const current = "wss://api.deepgram.com/v2/listen";
+  const india = "wss://api.in.deepgram.com/v2/listen";
+  assert.deepEqual(addresses({}), [current, undefined]);
+  assert.equal("fallbackWebSocketUrl" in loadTranscriptionConfig({}), false);
+  assert.deepEqual(addresses({ DEEPGRAM_WEBSOCKET_URL: "wss://api.deepgram.com" }), [current, undefined]);
+  assert.deepEqual(addresses({ DEEPGRAM_WEBSOCKET_URL: india }), [india, current]);
+  assert.deepEqual(addresses({ DEEPGRAM_WEBSOCKET_URL: india, DEEPGRAM_FALLBACK_WEBSOCKET_URL: " OFF " }), [india, undefined]);
+  assert.deepEqual(addresses({ DEEPGRAM_FALLBACK_WEBSOCKET_URL: india }), [current, india]);
+  assert.throws(() => addresses({ DEEPGRAM_FALLBACK_WEBSOCKET_URL: "https://api.deepgram.com" }), /DEEPGRAM_FALLBACK_WEBSOCKET_URL/);
+  assert.throws(() => addresses({ DEEPGRAM_WEBSOCKET_URL: "api.deepgram.com" }), /DEEPGRAM_WEBSOCKET_URL/);
+
+  assert.equal(loadTranscriptionConfig({}).primaryTimeoutMs, 1_500);
+  assert.equal(loadTranscriptionConfig({ AIRBOARD_TRANSCRIPTION_PRIMARY_TIMEOUT_MS: "250" }).primaryTimeoutMs, 250);
+  for (const value of ["249", "10001", "soon"]) {
+    assert.throws(
+      () => loadTranscriptionConfig({ AIRBOARD_TRANSCRIPTION_PRIMARY_TIMEOUT_MS: value }),
+      /AIRBOARD_TRANSCRIPTION_PRIMARY_TIMEOUT_MS/,
+    );
+  }
+});
+
+test("locks the Flux version only on hosts that accept versioned names", () => {
+  const modelAt = (endpoint, env, model = "flux-general-en") => {
+    const config = loadTranscriptionConfig(env);
+    const url = new URL(buildDeepgramFluxUrl(endpoint, { sampleRate: 16_000, model, keyterms: [] }, config));
+    return url.searchParams.get("model");
+  };
+  const current = "wss://api.deepgram.com/v2/listen";
+  const india = "wss://api.in.deepgram.com/v2/listen";
+  assert.equal(modelAt(current, {}), "flux-general-en-v1.0");
+  assert.equal(modelAt(current, {}, "flux-general-multi"), "flux-general-multi-v1.0");
+  assert.equal(modelAt(india, {}), "flux-general-en");
+  assert.equal(modelAt(current, { DEEPGRAM_FLUX_VERSION: "off" }), "flux-general-en");
+  assert.equal(
+    modelAt(india, { DEEPGRAM_FLUX_VERSION: "V1.5", DEEPGRAM_FLUX_VERSIONED_HOSTS: "api.deepgram.com, API.in.deepgram.com" }),
+    "flux-general-en-v1.5",
+  );
+  for (const version of ["1.0", "v1", "v1.0-beta", "latest"]) {
+    assert.throws(() => loadTranscriptionConfig({ DEEPGRAM_FLUX_VERSION: version }), /DEEPGRAM_FLUX_VERSION/);
+  }
+
+  // What the browser sees, and may ask for, keeps the plain names.
+  assert.doesNotMatch(JSON.stringify(publicTranscriptionConfig(loadTranscriptionConfig({}))), /v1\.0/);
+});
+
+test("new features are on by default, except in production until the operator sets them", () => {
+  const features = (env) => publicTranscriptionConfig(loadTranscriptionConfig(env)).features;
+  assert.deepEqual(features({}), { liveDrawing: true, handTrackingWorker: true });
+  assert.deepEqual(features({ NODE_ENV: "production" }), { liveDrawing: false, handTrackingWorker: false });
+  assert.deepEqual(features({ NODE_ENV: "production", AIRBOARD_LIVE_DRAWING: "on" }), { liveDrawing: true, handTrackingWorker: false });
+  assert.deepEqual(features({ AIRBOARD_HAND_TRACKING_WORKER: "off" }), { liveDrawing: true, handTrackingWorker: false });
+  for (const name of ["AIRBOARD_LIVE_DRAWING", "AIRBOARD_HAND_TRACKING_WORKER"]) {
+    assert.throws(() => loadTranscriptionConfig({ [name]: "true" }), new RegExp(`${name} must be one of: on, off`));
+  }
 });
 
 test("caps each profile at two concurrent streams unless configured", () => {

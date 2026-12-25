@@ -54,15 +54,27 @@ export function createCircuitBreaker(options: { failureThreshold: number; cooldo
   // When the half-open trial began; a trial that never reports back expires
   // after one cooldown so the breaker cannot stay stuck.
   let trialStartedAt: number | null = null;
+  const waitMs = (now: number): number | null => {
+    if (openedAt === null) return null;
+    const remaining = openedAt + options.cooldownMs - now;
+    if (remaining > 0) return remaining;
+    if (trialStartedAt !== null && now - trialStartedAt < options.cooldownMs) return 1_000;
+    return null;
+  };
   return {
-    /** Null when a call may go ahead; otherwise how long until the next trial. */
+    /**
+     * Null when a call may go ahead; otherwise how long until the next trial.
+     * After the cooldown, null hands this caller the one trial, so ask only
+     * right before the call.
+     */
     retryAfterMs(now = Date.now()): number | null {
-      if (openedAt === null) return null;
-      const remaining = openedAt + options.cooldownMs - now;
-      if (remaining > 0) return remaining;
-      if (trialStartedAt !== null && now - trialStartedAt < options.cooldownMs) return 1_000;
-      trialStartedAt = now;
-      return null;
+      const wait = waitMs(now);
+      if (wait === null && openedAt !== null) trialStartedAt = now;
+      return wait;
+    },
+    /** The same answer without taking the trial, for a check ahead of the call. */
+    peekRetryAfterMs(now = Date.now()): number | null {
+      return waitMs(now);
     },
     /** The provider answered (even with a refusal): it is up. */
     recordSuccess() {

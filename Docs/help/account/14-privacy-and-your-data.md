@@ -6,7 +6,7 @@ categoryLabel: Account and administration
 order: 14
 status: reference
 audiences: ["everyone", "admins", "security"]
-lastVerified: 2026-11-11
+lastVerified: 2026-12-25
 sources: ["Docs/Official Launch Readiness.md", "Docs/Commercial Platform Runbook.md", "apps/web/src/features/product/SettingsPage.tsx", "apps/web/app/[marketingSlug]/page.tsx"]
 ---
 
@@ -29,8 +29,10 @@ and when they were taken or which camera took them.
 ## Camera, microphone, and providers
 
 Raw camera and microphone media is processed live and is not stored by
-Airboard. Deepgram receives live audio while configured Airo transcription is
-active. OpenAI can receive bounded command text and board context only when
+Airboard. While Airo is listening, the sound from your microphone goes to
+Deepgram, a speech service in the US, to become text. Mute it with the
+microphone button at the top of a board, or turn it off for every board in
+**Settings → Preferences**. OpenAI can receive bounded command text and board context only when
 deterministic parsing cannot safely finish an explicitly activated command.
 
 Sanitized voice diagnostic events can persist for up to 14 days. They exclude

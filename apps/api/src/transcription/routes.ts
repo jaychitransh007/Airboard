@@ -1,6 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import WebSocket, { type RawData } from "ws";
 import type { ApiConfig } from "../config";
+import { AudioPositionMap } from "./audioPositions";
 import { createTranscriptionProvider } from "./factory";
 import {
   parseTranscriptionControlMessage,
@@ -30,6 +31,9 @@ import { organizationPolicy } from "../organizationPolicy";
 const MAX_PCM16_FRAME_BYTES = 256 * 1024;
 const MAX_STARTUP_BUFFER_BYTES = 384 * 1024;
 
+/** A frame of the browser's audio, and where it starts in all the audio it has sent. */
+type ReceivedFrame = { pcm: Uint8Array; receivedAt: number };
+
 // One provider stream under the browser's stream ("leg"): the first, a
 // reopen after a silence the provider closed, or a replacement opened just
 // before the current one's time limit.
@@ -41,6 +45,8 @@ type ProviderLeg = {
   keyterms: string[];
   /** Added to the leg's own turn numbers, so they keep rising across legs. */
   turnBase: number;
+  /** Where the audio this leg was sent sits in the browser's audio. */
+  positions: AudioPositionMap;
   timers: Array<ReturnType<typeof setTimeout>>;
   /** The provider closed or failed this leg before it became current. */
   lost: boolean;
@@ -62,13 +68,18 @@ type ClientStream = {
   handoverForced: boolean;
   lastAudioAt: number;
   lastKeepAliveAt: number;
+  /** Audio received from the browser, sent on or not, and how much came before `ready`. */
+  receivedBytes: number;
+  receivedBeforeReady: number;
   /** Recent audio of the turn in progress, replayed into a replacement leg. */
-  turnAudio: Uint8Array[];
+  turnAudio: ReceivedFrame[];
   turnAudioBytes: number;
   /** Audio held while no leg is open. */
-  pendingFrames: Uint8Array[];
+  pendingFrames: ReceivedFrame[];
   pendingBytes: number;
   maxTurnIndex: number;
+  /** The newest turn has been heard but has no final yet. */
+  turnOpen: boolean;
   /** Seconds of audio paid for, and sent to the provider. */
   paidSeconds: number;
   usedSeconds: number;
@@ -88,8 +99,8 @@ const VOICE_CHARGE_SECONDS = 15;
 // The next block is bought while this much paid audio is left, so speech is
 // not held up waiting for the database.
 const VOICE_CHARGE_AHEAD_SECONDS = 7.5;
-// While no audio arrives, the provider stream is held open with KeepAlive
-// messages instead of streamed (and billed) silence.
+// While no audio arrives, the provider stream is held open with pings instead
+// of streamed (and billed) silence.
 const KEEP_ALIVE_INTERVAL_MS = 4_000;
 const STREAM_TICK_MS = 250;
 // A replacement leg opens this long before the current one's time limit (at
@@ -129,7 +140,7 @@ export function registerTranscriptionRoutes(
   const provider =
     dependencies.provider !== undefined
       ? dependencies.provider
-      : createTranscriptionProvider(config.transcription);
+      : createTranscriptionProvider(config.transcription, { log: server.log });
   let concurrentStreams = 0;
   // Live stream slots per signed-in profile, so one account cannot occupy
   // every maxConcurrentStreams slot.
@@ -340,10 +351,15 @@ export function registerTranscriptionRoutes(
       }
     };
 
+    const sendToLeg = (leg: ProviderLeg, frame: ReceivedFrame, options?: { replay: true }) => {
+      if (leg.session!.sendAudio(frame.pcm, options) !== false) {
+        leg.positions.sent(frame.pcm.byteLength, frame.receivedAt);
+      }
+    };
+
     const promote = (s: ClientStream, leg: ProviderLeg) => {
       const previous = s.current;
       if (s.standby === leg) s.standby = null;
-      leg.turnBase = s.maxTurnIndex + 1;
       s.current = leg;
       s.handoverForced = false;
       s.lastKeepAliveAt = Date.now();
@@ -357,6 +373,10 @@ export function registerTranscriptionRoutes(
       // SILENCE_PRIMER_SECONDS of silence) and happens once per leg, so at
       // most once per maxSessionMs or per reopen after a silence.
       const replay = previous ? s.turnAudio : [];
+      // A turn the browser has seen and that is heard again keeps its number:
+      // it is still the same sentence, and only then does it get its final.
+      s.turnOpen = s.turnOpen && replay.length > 0;
+      leg.turnBase = s.turnOpen ? s.maxTurnIndex : s.maxTurnIndex + 1;
       if (previous) abortLeg(previous);
       const frames = [...replay, ...s.pendingFrames];
       s.pendingFrames = [];
@@ -364,9 +384,10 @@ export function registerTranscriptionRoutes(
       // A provider may close a stream that carries no audio soon after it
       // opens, so one with nothing to hear gets a tenth of a second of silence.
       if (!frames.length) {
-        frames.push(new Uint8Array(Math.round(s.bytesPerSecond * SILENCE_PRIMER_SECONDS) & ~1));
+        const primer = new Uint8Array(Math.round(s.bytesPerSecond * SILENCE_PRIMER_SECONDS) & ~1);
+        if (leg.session!.sendAudio(primer) !== false) leg.positions.sentPrimer(primer.byteLength);
       }
-      for (const frame of frames) leg.session!.sendAudio(frame);
+      for (const frame of frames) sendToLeg(leg, frame, { replay: true });
     };
 
     // The leg is replaced a few seconds before its time limit; if the
@@ -473,17 +494,34 @@ export function registerTranscriptionRoutes(
       // Turn numbers keep rising across legs, as if one provider stream.
       const turnIndex = event.turnIndex !== undefined ? event.turnIndex + leg.turnBase : undefined;
       if (turnIndex !== undefined) s.maxTurnIndex = Math.max(s.maxTurnIndex, turnIndex);
+      if (turnIndex !== undefined) s.turnOpen = event.type === "partial";
       if (event.type === "final") {
         s.turnAudio = [];
         s.turnAudioBytes = 0;
       }
+      const lastWordEndMs = browserAudioMs(s, leg, event.lastWordEndMs);
+      const audioEndMs = browserAudioMs(s, leg, event.audioEndMs);
       send(clientSocket, {
         type: event.type === "partial" ? "transcription.partial" : "transcription.final",
         transcript: event.transcript,
         ...(turnIndex !== undefined ? { turnIndex } : {}),
         ...(event.confidence !== undefined ? { confidence: event.confidence } : {}),
         ...(event.providerEvent ? { providerEvent: event.providerEvent } : {}),
+        ...(lastWordEndMs !== undefined ? { lastWordEndMs } : {}),
+        ...(audioEndMs !== undefined ? { audioEndMs } : {}),
+        ...(event.type === "final" && event.trigger ? { trigger: event.trigger } : {}),
       });
+    };
+
+    // From milliseconds of this leg's audio to milliseconds of the audio the
+    // browser has sent since `ready`, which it can match to its own clock.
+    const browserAudioMs = (s: ClientStream, leg: ProviderLeg, legMs: number | undefined): number | undefined => {
+      if (legMs === undefined) return undefined;
+      // Multiplied first: a hair of rounding would put a word that ends at a
+      // dropped frame on the far side of the gap.
+      const receivedEnd = leg.positions.receivedEnd((legMs * s.bytesPerSecond) / 1_000);
+      if (receivedEnd === null || receivedEnd <= s.receivedBeforeReady) return undefined;
+      return Math.round(((receivedEnd - s.receivedBeforeReady) / s.bytesPerSecond) * 1_000);
     };
 
     const openLeg = (s: ClientStream, kind: ProviderLeg["kind"]) => {
@@ -494,6 +532,7 @@ export function registerTranscriptionRoutes(
         abortController: new AbortController(),
         keyterms: s.options.keyterms,
         turnBase: 0,
+        positions: new AudioPositionMap(),
         timers: [],
         lost: false,
       };
@@ -513,6 +552,8 @@ export function registerTranscriptionRoutes(
         }
         endStreamWithError(s, "TRANSCRIPTION_PROVIDER_UNAVAILABLE", message);
       };
+      // After a cooldown this takes the one trial call, which is why start()
+      // only peeks: asking twice would refuse every new stream.
       if (providerBreaker.retryAfterMs() !== null) {
         failed("The transcription provider is unavailable. Try again shortly.");
         return;
@@ -548,6 +589,7 @@ export function registerTranscriptionRoutes(
             promote(s, leg);
             if (!s.ready) {
               s.ready = true;
+              s.receivedBeforeReady = s.receivedBytes;
               send(clientSocket, {
                 type: "transcription.ready",
                 provider: provider.id,
@@ -749,7 +791,7 @@ export function registerTranscriptionRoutes(
         );
         return;
       }
-      if (providerBreaker.retryAfterMs() !== null) {
+      if (providerBreaker.peekRetryAfterMs() !== null) {
         releaseStreamSlot();
         sendError(
           clientSocket,
@@ -772,11 +814,14 @@ export function registerTranscriptionRoutes(
         handoverForced: false,
         lastAudioAt: now,
         lastKeepAliveAt: now,
+        receivedBytes: 0,
+        receivedBeforeReady: 0,
         turnAudio: [],
         turnAudioBytes: 0,
         pendingFrames: [],
         pendingBytes: 0,
         maxTurnIndex: -1,
+        turnOpen: false,
         paidSeconds: 0,
         usedSeconds: 0,
         chargeInFlight: false,
@@ -852,6 +897,10 @@ export function registerTranscriptionRoutes(
         return;
       }
       if (s.ending) return;
+      // Every frame counts, whatever becomes of it below: the browser counts
+      // the same ones.
+      const received: ReceivedFrame = { pcm: frame, receivedAt: s.receivedBytes };
+      s.receivedBytes += frame.byteLength;
       const current = s.current?.session ? s.current : null;
       if (!current && s.pendingBytes + frame.byteLength > MAX_STARTUP_BUFFER_BYTES) {
         sendError(
@@ -869,20 +918,21 @@ export function registerTranscriptionRoutes(
       if (now - s.lastAudioAt >= TURN_GAP_MS) {
         s.turnAudio = [];
         s.turnAudioBytes = 0;
+        s.turnOpen = false;
       }
       s.lastAudioAt = now;
-      s.turnAudio.push(frame);
+      s.turnAudio.push(received);
       s.turnAudioBytes += frame.byteLength;
       const maxReplayBytes = s.bytesPerSecond * MAX_REPLAY_SECONDS;
       while (s.turnAudioBytes > maxReplayBytes && s.turnAudio.length > 1) {
-        s.turnAudioBytes -= s.turnAudio.shift()!.byteLength;
+        s.turnAudioBytes -= s.turnAudio.shift()!.pcm.byteLength;
       }
 
       if (current) {
-        current.session!.sendAudio(frame);
+        sendToLeg(current, received);
         return;
       }
-      s.pendingFrames.push(frame);
+      s.pendingFrames.push(received);
       s.pendingBytes += frame.byteLength;
       // Speech after a silence the provider closed: reopen, holding the audio.
       if (s.ready && !s.opening) openLeg(s, "reopen");

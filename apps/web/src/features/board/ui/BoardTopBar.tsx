@@ -1,6 +1,7 @@
 import Link from "next/link";
 import type { Dispatch, RefObject, SetStateAction } from "react";
 import type { ScreenUnderlayStatus } from "../engine/boardTypes";
+import type { MicrophoneAction, MicrophoneStatus } from "../microphoneStatus";
 import { liveLinkDropped } from "./boardLabels";
 
 export type BoardTopBarProps = {
@@ -21,6 +22,9 @@ export type BoardTopBarProps = {
   persistentSaveStatus: "saved" | "saving" | "error";
   titleError: string | null;
   activeBoardSessionId: string | null;
+  microphone: MicrophoneStatus;
+  microphoneButtonRef: RefObject<HTMLButtonElement | null>;
+  onMicrophoneButton: () => void;
   shareButtonRef: RefObject<HTMLButtonElement | null>;
   shareMenuOpen: boolean;
   setShareMenuOpen: Dispatch<SetStateAction<boolean>>;
@@ -44,7 +48,46 @@ export type BoardTopBarProps = {
   setDeleteDialogOpen: Dispatch<SetStateAction<boolean>>;
 };
 
-/** The board's top bar: back link, editable title, save state, and the Share and ••• menus. */
+const MICROPHONE_CLICK: Record<MicrophoneAction, string> = {
+  mute: "Mute Airo",
+  unmute: "Unmute Airo",
+  start: "Turn on Airo's voice",
+  "start-audio": "Start the microphone",
+  explain: "Why Airo can't hear you",
+};
+
+/** Says at all times whether Airo can hear, and mutes it. */
+function MicrophoneButton({
+  microphone,
+  buttonRef,
+  onPress,
+}: {
+  microphone: MicrophoneStatus;
+  buttonRef: RefObject<HTMLButtonElement | null>;
+  onPress: () => void;
+}) {
+  const hears = microphone.kind === "listening";
+  return (
+    <button
+      ref={buttonRef}
+      type="button"
+      className={`toolbar-microphone-button ${microphone.kind}`}
+      data-testid="microphone-button"
+      aria-label={`${microphone.label}. ${MICROPHONE_CLICK[microphone.action]}`}
+      title={microphone.detail}
+      onClick={onPress}
+    >
+      <svg aria-hidden="true" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+        <rect x="5.75" y="1.75" width="4.5" height="7.5" rx="2.25" fill={hears ? "currentColor" : "none"} />
+        <path d="M3.25 7.5a4.75 4.75 0 0 0 9.5 0M8 12.25v2" />
+        {hears || microphone.kind === "starting" ? null : <path d="m2 1.75 12 12.5" />}
+      </svg>
+      <span>{microphone.label}</span>
+    </button>
+  );
+}
+
+/** The board's top bar: back link, editable title, save state, the microphone, and the Share and ••• menus. */
 export function BoardTopBar({
   liveGuest,
   titleEditing,
@@ -63,6 +106,9 @@ export function BoardTopBar({
   persistentSaveStatus,
   titleError,
   activeBoardSessionId,
+  microphone,
+  microphoneButtonRef,
+  onMicrophoneButton,
   shareButtonRef,
   shareMenuOpen,
   setShareMenuOpen,
@@ -194,9 +240,14 @@ export function BoardTopBar({
           </span>
         </div>
       </div>
-      {/* The top bar keeps two menus: Share (sharing and exports) and
-          ••• for the board's other actions and settings. */}
+      {/* The top bar keeps the microphone and two menus: Share (sharing and
+          exports) and ••• for the board's other actions and settings. */}
       <div className="toolbar canvas-toolbar">
+        <MicrophoneButton
+          microphone={microphone}
+          buttonRef={microphoneButtonRef}
+          onPress={onMicrophoneButton}
+        />
         <div className="canvas-more canvas-share">
           <button
             ref={shareButtonRef}

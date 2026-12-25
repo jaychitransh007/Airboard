@@ -3,6 +3,7 @@
 import { createHash } from "node:crypto";
 import { readFile, readdir, realpath } from "node:fs/promises";
 import { extname, isAbsolute, relative, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const root = resolve(import.meta.dirname, "..");
 const release = process.argv.includes("--release");
@@ -30,19 +31,35 @@ const REQUIRED_AUDIO_CRITICAL_TOKEN_ROLES = Object.freeze([
   "count",
   "visible_label",
 ]);
+const LIVE_DRAFT_KINDS = Object.freeze([
+  "simple",
+  "free_form",
+  "pause",
+  "wake",
+]);
+const LIVE_DRAFT_ENDINGS = Object.freeze(["natural", "forced", "none"]);
+// Flux has two more events, but sends them only when an eager threshold is set.
+const LIVE_DRAFT_EVENTS = Object.freeze([
+  "StartOfTurn",
+  "Update",
+  "EndOfTurn",
+]);
 
-main().catch((error) => {
-  console.error(
-    `Dataset validation could not start: ${error instanceof Error ? error.message : String(error)}`,
-  );
-  process.exitCode = 2;
-});
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((error) => {
+    console.error(
+      `Dataset validation could not start: ${error instanceof Error ? error.message : String(error)}`,
+    );
+    process.exitCode = 2;
+  });
+}
 
 async function main() {
   const audioManifest = await readJson("evals/audio/corpus.v1.json");
   const splits = await readJson("evals/datasets/participant-splits.v1.json");
   const gestureManifest = await readJson("evals/gesture/corpus.v1.json");
   const qualityGates = await readJson("evals/quality-gates/release.v1.json");
+  const liveDrafts = await readJson("evals/live-drafts/deepgram-flux.v1.json");
   const failures = [];
   const warnings = [];
 
@@ -64,6 +81,7 @@ async function main() {
     warnings,
     { requireMounted: release, mediaKind: "gesture" },
   );
+  validateLiveDrafts(liveDrafts, failures);
   await rejectRawMediaInGit(failures);
 
   if (release) {
@@ -309,6 +327,157 @@ async function validateAssets(
         }
       }
     }
+  }
+}
+
+export function validateLiveDrafts(dataset, failures) {
+  if (dataset?.schemaVersion !== "1.0") {
+    failures.push("live-draft schemaVersion must be 1.0");
+  }
+  if (dataset?.privacyClass !== "synthetic") {
+    failures.push("live-draft privacyClass must be synthetic");
+  }
+  rejectUnexpectedKeys(
+    dataset,
+    ["schemaVersion", "description", "privacyClass", "recordedWith", "cases"],
+    "live-draft dataset",
+    failures,
+  );
+  const recordedWith = dataset?.recordedWith;
+  if (
+    !isRecord(recordedWith) ||
+    !isRecord(recordedWith.settings) ||
+    !["provider", "model", "endpoint"].every((key) =>
+      isNonEmptyString(recordedWith[key]),
+    )
+  ) {
+    failures.push(
+      "live-draft recordedWith needs provider, model, endpoint and settings",
+    );
+  }
+  rejectUnexpectedKeys(
+    recordedWith,
+    ["provider", "model", "endpoint", "settings"],
+    "live-draft recordedWith",
+    failures,
+  );
+  if (!Array.isArray(dataset?.cases) || dataset.cases.length === 0) {
+    failures.push("live-draft cases must be non-empty");
+    return;
+  }
+  const caseIds = new Set();
+  for (const testCase of dataset.cases) {
+    validateLiveDraftCase(testCase, caseIds, failures);
+  }
+}
+
+function validateLiveDraftCase(testCase, caseIds, failures) {
+  const label = `live-draft case ${testCase?.id ?? "unknown"}`;
+  if (!isNonEmptyString(testCase?.id)) {
+    failures.push("live-draft case needs a non-empty id");
+  } else if (caseIds.has(testCase.id)) {
+    failures.push(`live-draft dataset contains duplicate case id ${testCase.id}`);
+  } else {
+    caseIds.add(testCase.id);
+  }
+  rejectUnexpectedKeys(
+    testCase,
+    [
+      "id", "kind", "voice", "text", "pauseMs", "speechEndMs", "endings",
+      "events",
+    ],
+    label,
+    failures,
+  );
+  if (!LIVE_DRAFT_KINDS.includes(testCase?.kind)) {
+    failures.push(`${label} has unknown kind ${testCase?.kind}`);
+  }
+  if (!LIVE_DRAFT_ENDINGS.includes(testCase?.endings)) {
+    failures.push(`${label} has unknown endings ${testCase?.endings}`);
+  }
+  if (!isNonEmptyString(testCase?.voice)) {
+    failures.push(`${label} needs the synthetic voice that said it`);
+  }
+  if (!isNonEmptyString(testCase?.text) || /\[\[|\]\]/u.test(testCase.text)) {
+    failures.push(`${label} needs the spoken text without speech markup`);
+  }
+  if (
+    testCase?.kind === "pause"
+      ? !isPositiveInteger(testCase.pauseMs)
+      : testCase?.pauseMs !== undefined
+  ) {
+    failures.push(`${label} must give pauseMs when its kind is pause, and only then`);
+  }
+  if (
+    testCase?.speechEndMs !== undefined &&
+    !isPositiveInteger(testCase.speechEndMs)
+  ) {
+    failures.push(`${label} speechEndMs must be a positive whole number`);
+  }
+  if (!Array.isArray(testCase?.events) || testCase.events.length === 0) {
+    failures.push(`${label} has no events`);
+    return;
+  }
+  let previous = null;
+  for (const [index, event] of testCase.events.entries()) {
+    const eventLabel = `${label} event ${index}`;
+    if (!isRecord(event)) {
+      failures.push(`${eventLabel} must be an object`);
+      continue;
+    }
+    rejectUnexpectedKeys(
+      event,
+      ["event", "afterSpeechMs", "turn", "confidence", "text"],
+      eventLabel,
+      failures,
+    );
+    if (!LIVE_DRAFT_EVENTS.includes(event.event)) {
+      failures.push(`${eventLabel} has unknown name ${event.event}`);
+    }
+    if (
+      typeof event.text !== "string" ||
+      (event.text === "" && event.event !== "EndOfTurn")
+    ) {
+      failures.push(`${eventLabel} needs text; only an EndOfTurn may be empty`);
+    }
+    if (
+      event.confidence !== undefined &&
+      !(
+        Number.isFinite(event.confidence) &&
+        event.confidence >= 0 &&
+        event.confidence <= 1
+      )
+    ) {
+      failures.push(`${eventLabel} confidence must be between 0 and 1`);
+    }
+    if (!Number.isInteger(event.afterSpeechMs)) {
+      failures.push(`${eventLabel} afterSpeechMs must be a whole number`);
+    }
+    if (!Number.isInteger(event.turn) || event.turn < 0) {
+      failures.push(`${eventLabel} turn must be a whole number from 0`);
+    }
+    if (previous && event.afterSpeechMs < previous.afterSpeechMs) {
+      failures.push(`${eventLabel} goes back in time`);
+    }
+    if (previous && event.turn < previous.turn) {
+      failures.push(`${eventLabel} goes back to an earlier turn`);
+    }
+    previous = event;
+  }
+  const hasFinal = testCase.events.some(
+    (event) => event?.event === "EndOfTurn" && isNonEmptyString(event.text),
+  );
+  if (hasFinal === (testCase.endings === "none")) {
+    failures.push(
+      `${label} needs a final with words, unless its endings are none`,
+    );
+  }
+}
+
+function rejectUnexpectedKeys(value, allowed, label, failures) {
+  if (!isRecord(value)) return;
+  for (const key of Object.keys(value)) {
+    if (!allowed.includes(key)) failures.push(`${label} has unexpected key ${key}`);
   }
 }
 
@@ -1072,6 +1241,14 @@ async function readJson(path) {
 
 function isRecord(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function isNonEmptyString(value) {
+  return typeof value === "string" && value.trim() !== "";
+}
+
+function isPositiveInteger(value) {
+  return Number.isInteger(value) && value > 0;
 }
 
 function isMeetSurface(surface) {

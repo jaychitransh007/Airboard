@@ -1,4 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { COUNT_TIMEOUT_MS, within } from "./timeLimit";
 
 export type UsageMetric = "airo_commands" | "voice_seconds";
 
@@ -38,9 +39,11 @@ export type ServiceUsageOptions = {
  * (consume_daily_usage_with_service_limit) charges both or neither: requests
  * refused for one person never count against the service, and people refused
  * for the service keep their own allowance. Without a database (local
- * development and the browser tests) nothing is counted. A failed count lets
- * the request through: a database blip must not turn off Airo and voice for
- * everyone, and the per-minute limits and provider spend caps still apply.
+ * development and the browser tests) nothing is counted. While Postgres can't
+ * count, or is too slow to, each instance holds what it let through today
+ * against the same limits: a database blip must not turn off Airo and voice
+ * for everyone, and must not lift the ceiling on provider spend either. At
+ * worst that is the daily total once per instance.
  */
 export function createDailyUsage(
   client: Pick<SupabaseClient, "rpc"> | null,
@@ -51,6 +54,32 @@ export function createDailyUsage(
   const limitFor = (source: DailyUsageLimits, metric: UsageMetric) =>
     metric === "airo_commands" ? source.airoCommands : source.voiceSeconds;
   const reportedServiceLimit = new Map<UsageMetric, string>();
+  /** What this instance let through today, per person and in all. */
+  let seen = { day: "", totals: new Map<string, number>() };
+  const totalsToday = () => {
+    const today = utcDay();
+    if (seen.day !== today) seen = { day: today, totals: new Map() };
+    return seen.totals;
+  };
+  const countHere = (profileId: string, metric: UsageMetric, amount: number): UsageVerdict => {
+    const totals = totalsToday();
+    if ((totals.get(`${metric}:${profileId}`) ?? 0) + amount > limitFor(limits, metric)) return "exhausted";
+    if (service && (totals.get(metric) ?? 0) + amount > limitFor(service, metric)) return "service_exhausted";
+    return "allowed";
+  };
+  /** Keeps this instance's own total in step with every verdict. */
+  const remember = (profileId: string, metric: UsageMetric, amount: number, verdict: UsageVerdict) => {
+    const totals = totalsToday();
+    const person = `${metric}:${profileId}`;
+    if (verdict === "allowed") {
+      totals.set(person, (totals.get(person) ?? 0) + amount);
+      totals.set(metric, (totals.get(metric) ?? 0) + amount);
+    } else if (verdict === "exhausted") {
+      totals.set(person, limitFor(limits, metric));
+    } else if (service) {
+      totals.set(metric, limitFor(service, metric));
+    }
+  };
   const count = async (profileId: string, metric: UsageMetric, amount: number): Promise<UsageVerdict> => {
     if (!service) {
       const { data, error } = await client!.rpc("consume_daily_usage", {
@@ -77,13 +106,15 @@ export function createDailyUsage(
       if (!client) return "allowed";
       let verdict: UsageVerdict;
       try {
-        verdict = await count(profileId, metric, amount);
+        verdict = await within(COUNT_TIMEOUT_MS, count(profileId, metric, amount));
+        remember(profileId, metric, amount, verdict);
       } catch (error) {
         onError(error);
-        return "allowed";
+        verdict = countHere(profileId, metric, amount);
+        if (verdict === "allowed") remember(profileId, metric, amount, verdict);
       }
       if (verdict === "service_exhausted") {
-        const today = new Date().toISOString().slice(0, 10);
+        const today = utcDay();
         if (reportedServiceLimit.get(metric) !== today) {
           reportedServiceLimit.set(metric, today);
           onServiceLimitReached?.(metric);
@@ -92,4 +123,8 @@ export function createDailyUsage(
       return verdict;
     },
   };
+}
+
+function utcDay(): string {
+  return new Date().toISOString().slice(0, 10);
 }

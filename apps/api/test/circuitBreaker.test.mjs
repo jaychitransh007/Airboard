@@ -40,3 +40,16 @@ test("an abandoned or silent trial frees the slot for the next caller", () => {
   assert.equal(breaker.retryAfterMs(1_500), 1_000);
   assert.equal(breaker.retryAfterMs(2_000), null);
 });
+
+test("looking at the breaker claims nothing, so the call that follows gets the trial", () => {
+  const breaker = createCircuitBreaker({ failureThreshold: 1, cooldownMs: 1_000 });
+  assert.equal(breaker.peekRetryAfterMs(0), null);
+  breaker.recordFailure(0);
+  assert.equal(breaker.peekRetryAfterMs(400), 600);
+  assert.equal(breaker.peekRetryAfterMs(1_000), null);
+  assert.equal(breaker.peekRetryAfterMs(1_000), null);
+  assert.equal(breaker.retryAfterMs(1_000), null);
+  // The trial is taken: both answers now say to wait.
+  assert.equal(breaker.peekRetryAfterMs(1_000), 1_000);
+  assert.equal(breaker.retryAfterMs(1_000), 1_000);
+});

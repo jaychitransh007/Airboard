@@ -19,6 +19,7 @@
     "eval:grammar": "node scripts/eval-grammar.mjs",
     "eval:contract": "node scripts/eval-contract-matrix.mjs",
     "eval:provider-events": "node scripts/eval-provider-events.mjs",
+    "eval:live-drawing": "node scripts/eval-live-drafts.mjs",
     "eval:interactions": "node scripts/eval-interactions.mjs",
     "eval:gesture": "node scripts/eval-gesture-replay.mjs",
     "eval:datasets": "node scripts/validate-eval-datasets.mjs",

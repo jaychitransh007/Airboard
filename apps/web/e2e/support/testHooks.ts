@@ -33,7 +33,10 @@ import type { VoiceTraceEvent } from "../../src/features/board/voiceTrace";
 export type AirboardTestHooks = {
   /** Routes a final transcript the way a realtime speech session does. */
   emitFinalTranscript(transcript: string): TranscriptRouting;
-  /** A provider event; only non-empty `transcription.final` events route. */
+  /**
+   * A provider event: `transcription.partial` is the sentence as heard so far,
+   * and only non-empty `transcription.final` events route.
+   */
   emitTranscriptionProviderEvent(event: {
     type: string;
     transcript?: string;
@@ -41,6 +44,8 @@ export type AirboardTestHooks = {
     model?: string;
     confidence?: number;
     turnIndex?: number;
+    lastWordEndedAt?: number;
+    trigger?: string;
   }): TranscriptRouting | { routed: false; wakeDetected: false };
   /**
    * One HandLandmarker frame, entering below MediaPipe and above every
@@ -91,6 +96,9 @@ export type InteractionDiagnostics = {
   gestureSummary: GestureTraceSummary | null;
   voiceStages: VoiceTraceEvent[];
   undoDepth: number;
+  /** The live-drawing switch, and what is on screen but not on the board. */
+  liveDrawing: boolean;
+  draftedElementIds: string[];
   pendingInteraction: { requestText: string; commandCount: number } | null;
 };
 

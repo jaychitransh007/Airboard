@@ -7,5 +7,6 @@ export function publicTranscriptionConfig(config: TranscriptionRuntimeConfig) {
     defaultModel: config.defaultModel,
     allowedModels: config.allowedModels,
     dynamicKeyterms: config.provider === "deepgram",
+    features: config.features,
   };
 }

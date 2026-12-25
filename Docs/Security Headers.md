@@ -53,7 +53,7 @@ The Permissions-Policy leaves `autoplay`, `fullscreen`, `encrypted-media` and
 | | Supabase origin | Sign-in, signed uploads, and redirects to signed downloads (`NEXT_PUBLIC_SUPABASE_URL`) |
 | | `https://api.github.com` | Incidents on the status page |
 | `frame-src` | `https://<host>` and `https://*.<host>` for each embed host | Only the playable embed hosts in `scenePlaybackOverlayGeometry.ts`, which also feed this list |
-| `worker-src` | `'none'` | The app starts no workers |
+| `worker-src` | `'self'` | The hand-tracking worker, a script file of the build under `/_next/static/` (`handTracking.worker.ts`). No `blob:`, so page script can't start a worker from text it made up |
 | `object-src` | `'none'` | No plugins |
 | `base-uri` | `'self'` | No injected `<base>` |
 | `form-action` | `'self'` | Every form submits with JavaScript |
@@ -64,6 +64,13 @@ The policy blocks that request on purpose: hand tracking is meant to stay on the
 device. The library's logger stops after the first refused send, and tracking
 is unaffected. Each tracker start logs one "Refused to connect" message in the
 console.
+
+A worker follows the policy sent with its own script, not the page's. The
+middleware runs for every path, `/_next/static/` included, so the hand-tracking
+worker gets the same policy and its usage log is blocked too. If the static files
+ever move to a CDN or skip the middleware, they must keep this header. When the
+worker can't start, hand tracking runs on the main thread instead, with one
+warning in the console.
 
 The browser uses no Supabase Realtime socket; only the API does, so no Supabase
 `wss:` source is listed. Link-preview images are stored on the board but never
@@ -86,5 +93,6 @@ Add a new origin to `securityHeaders.ts` with the reason next to it, and update
 the table above. `apps/web/test/securityHeaders.test.mjs` pins the policy for
 each page type. `apps/web/e2e/securityHeaders.spec.ts` checks the headers that
 are sent. It also loads pages, MediaPipe and the microphone worklet under the
-policy with no violations, and confirms an injected inline script is refused.
+policy with no violations, sees the hand-tracking worker start and answer, and
+confirms an injected inline script is refused.
 It checks framing too: nothing may frame any page.

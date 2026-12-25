@@ -14,6 +14,7 @@ import { canEditBoards, useAirboardAuth } from "../../platform/auth";
 import { AIRBOARD_API_URL } from "../../platform/config";
 import { prepareDurableBoard } from "./boardPreparation";
 import { PilotExtensionButton } from "./OneTapRequestButton";
+import { boardIdFromPath } from "./productRouting";
 import { ViewOnlyBoard } from "./ViewOnlyBoard";
 import { useDocumentTitle } from "./useDocumentTitle";
 
@@ -55,40 +56,54 @@ function EditableAirboard({ boardId }: { boardId?: string }) {
   const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const retryAttemptRef = useRef(0);
   const conflictRef = useRef(false);
+  /** What was sent since the last answered save: the server may have stored one of these. */
+  const unansweredRef = useRef<BoardState[]>([]);
   const allowUnloadRef = useRef(false);
   const saveBoardStateRef = useRef<((state: BoardState) => Promise<void>) | null>(null);
-  const preparingRef = useRef<string | null>(null);
+  /** The board this page has prepared, or is preparing. */
+  const preparedRef = useRef<string | null>(null);
   const pendingSessionStartRef = useRef<Promise<Response> | null>(null);
+  const mountedRef = useRef(false);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   useEffect(() => {
     if (!auth.accessToken) return;
-    // A second run while one is still preparing (a remount or token refresh)
-    // would race the first to activate the trial and create a second board.
+    // Once per board, however often the sign-in token changes. Supabase renews
+    // it every hour; preparing again then made a second board out of
+    // /app/boards/new, with everything after it saved there, and let one
+    // failed request replace an open board with an error page.
     const preparationKey = boardId ?? "new";
-    if (preparingRef.current === preparationKey) return;
-    preparingRef.current = preparationKey;
+    if (preparedRef.current === preparationKey) return;
+    preparedRef.current = preparationKey;
+    const openId = boardId ?? boardIdFromPath(window.location.pathname) ?? undefined;
     const accessToken = auth.accessToken;
     // The live session doesn't depend on the board's contents, so a saved
     // board starts it now, alongside the board load, instead of after the
     // canvas mounts. An address that names a session to rejoin skips this.
     pendingSessionStartRef.current = null;
-    if (boardId && !new URLSearchParams(window.location.search).get("boardSessionId") && !rememberedLiveSession(boardId)) {
+    if (openId && !new URLSearchParams(window.location.search).get("boardSessionId") && !rememberedLiveSession(openId)) {
       // People who join with the live link watch until the owner lets them edit.
-      const pending = requestBoardSessionStart({ apiBaseUrl: AIRBOARD_API_URL, accessToken, boardId, title: "Airboard", allowParticipantDrawing: false });
+      const pending = requestBoardSessionStart({ apiBaseUrl: AIRBOARD_API_URL, accessToken, boardId: openId, title: "Airboard", allowParticipantDrawing: false });
       pending.catch(() => undefined);
       pendingSessionStartRef.current = pending;
     }
     const prepare = async () => {
-      const { board: durable, created } = await prepareDurableBoard<DurableBoard>(boardId, {
+      const durable = await prepareDurableBoard<DurableBoard>(openId, {
         api: (path, init) => airboardApi(path, { ...init, accessToken }),
         accountReady: auth.accountReady,
         refreshAccount: auth.refreshAccount,
+        onCreated: (id) => {
+          // Rewrite the address in place before the canvas mounts. A router
+          // navigation here raced the live session's own URL update and could
+          // leave the page on /app/boards/new, where a reload makes another
+          // board. Someone who left meanwhile keeps the address they went to.
+          if (mountedRef.current || window.location.pathname === "/app/boards/new") window.history.replaceState(window.history.state, "", `/app/boards/${id}`);
+        },
       });
-      if (created) {
-        // Rewrite the address in place before the canvas mounts. A router
-        // navigation here raced the live session's own URL update and could
-        // leave the page on /app/boards/new, where a reload makes another board.
-        window.history.replaceState(window.history.state, "", `/app/boards/${durable.id}`);
-      }
       versionRef.current = durable.latest_version ?? 0;
       setBoard(durable);
       setReady(true);
@@ -103,18 +118,41 @@ function EditableAirboard({ boardId }: { boardId?: string }) {
           : null;
         if (live) window.location.replace(live);
         else setError(code);
-      })
-      .finally(() => {
-        if (preparingRef.current === preparationKey) preparingRef.current = null;
       });
-    // Preparation runs once per board (preparingRef guards it); the auth
+    // Preparation runs once per board (preparedRef guards it); the auth
     // helpers read refs, so a new function identity must not re-run it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [auth.accessToken, boardId, router]);
 
-  useEffect(() => () => {
-    if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+  useEffect(() => {
+    // A save that is waiting to be tried again goes out now: when the network
+    // is back, and when the person leaves for another page of the app.
+    const retryNow = () => {
+      if (!retryTimerRef.current) return;
+      clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
+      const latest = latestStateRef.current;
+      if (latest) void saveBoardStateRef.current?.(latest).catch(() => undefined);
+    };
+    window.addEventListener("online", retryNow);
+    return () => {
+      window.removeEventListener("online", retryNow);
+      retryNow();
+    };
   }, []);
+
+  // A board made at /app/boards/new keeps that page under its own address, so
+  // jumping through the browser's history to another board leaves it in place.
+  useEffect(() => {
+    const openBoardId = board?.id;
+    if (!openBoardId) return;
+    const follow = () => {
+      const wanted = boardIdFromPath(window.location.pathname);
+      if (wanted && wanted !== openBoardId) window.location.reload();
+    };
+    window.addEventListener("popstate", follow);
+    return () => window.removeEventListener("popstate", follow);
+  }, [board?.id]);
 
   // Closing or reloading while a save is in flight, failing, or waiting on a
   // conflict decision would drop the person's latest edits.
@@ -149,8 +187,9 @@ function EditableAirboard({ boardId }: { boardId?: string }) {
     }, delayMs);
   }, []);
 
+  /** "stored": the server has this content. "resend": it has our own earlier save, so send again. */
   const reconcileVersionConflict = useCallback(
-    async (durableBoardId: string, accessToken: string, attempted: BoardState) => {
+    async (durableBoardId: string, accessToken: string, attempted: BoardState): Promise<"stored" | "resend"> => {
       for (const delayMs of [0, CONFLICT_RECHECK_MS]) {
         if (delayMs) await new Promise((resolve) => setTimeout(resolve, delayMs));
         const { board: current } = await airboardApi<{ board: DurableBoard }>(
@@ -164,7 +203,15 @@ function EditableAirboard({ boardId }: { boardId?: string }) {
         ) {
           // Another session already stored this content; adopt its version.
           versionRef.current = current.latest_version;
-          return;
+          unansweredRef.current = [];
+          return "stored";
+        }
+        // Everything unanswered was sent as the next version, so only that can be ours.
+        const mayBeOurs = current.latest_version === versionRef.current + 1;
+        if (mayBeOurs && isOneOf(current.latest_state, unansweredRef.current)) {
+          versionRef.current = current.latest_version;
+          unansweredRef.current = [];
+          return "resend";
         }
       }
       conflictRef.current = true;
@@ -194,16 +241,27 @@ function EditableAirboard({ boardId }: { boardId?: string }) {
     setSaveStatus("saving");
     const operation = saveChainRef.current.catch(() => undefined).then(async () => {
       if (conflictRef.current) throw new AirboardApiError("BOARD_VERSION_CONFLICT", 409);
+      const send = async () => {
+        try {
+          const result = await airboardApi<{ board: { latest_version: number } }>(`/boards/${durableBoardId}`, {
+            method: "PATCH",
+            accessToken,
+            body: JSON.stringify({ state, version: versionRef.current + 1 }),
+          });
+          versionRef.current = result.board.latest_version;
+          unansweredRef.current = [];
+        } catch (caught) {
+          const refused = caught instanceof AirboardApiError && caught.status >= 400 && caught.status < 500;
+          // A retry sends the same state again.
+          if (!refused && !unansweredRef.current.includes(state)) unansweredRef.current.push(state);
+          throw caught;
+        }
+      };
       try {
-        const result = await airboardApi<{ board: { latest_version: number } }>(`/boards/${durableBoardId}`, {
-          method: "PATCH",
-          accessToken,
-          body: JSON.stringify({ state, version: versionRef.current + 1 }),
-        });
-        versionRef.current = result.board.latest_version;
+        await send();
       } catch (caught) {
         if (!(caught instanceof AirboardApiError) || caught.code !== "BOARD_VERSION_CONFLICT") throw caught;
-        await reconcileVersionConflict(durableBoardId, accessToken, state);
+        if ((await reconcileVersionConflict(durableBoardId, accessToken, state)) === "resend") await send();
       }
     });
     saveChainRef.current = operation.catch(() => undefined);
@@ -311,7 +369,8 @@ function EditableAirboard({ boardId }: { boardId?: string }) {
   };
   return (
     <>
-      <AirboardPrototype accessToken={auth.accessToken} accountUserId={auth.account.profile.id} persistentBoardId={board.id} persistentWorkspaceId={board.workspace_id} pendingSessionStart={pendingSessionStartRef.current} boardTitle={board.title} persistentSaveStatus={saveStatus} initialBoardState={normalizeBoardState(board.latest_state, board.id)} onPersistentBoardChange={persist} onRenameBoard={renameBoard} onDeleteBoard={deleteBoard} shareAccess={shareAccess} {...(auth.account.policy ? { organizationPolicy: auth.account.policy } : {})} {...(auth.account.profile.preferences ? { initialPreferences: auth.account.profile.preferences } : {})} />
+      {/* Keyed: a canvas holds one board's drawing and must never save it to another. */}
+      <AirboardPrototype key={board.id} accessToken={auth.accessToken} accountUserId={auth.account.profile.id} persistentBoardId={board.id} persistentWorkspaceId={board.workspace_id} pendingSessionStart={pendingSessionStartRef.current} boardTitle={board.title} persistentSaveStatus={saveStatus} initialBoardState={normalizeBoardState(board.latest_state, board.id)} onPersistentBoardChange={persist} onRenameBoard={renameBoard} onDeleteBoard={deleteBoard} shareAccess={shareAccess} {...(auth.account.policy ? { organizationPolicy: auth.account.policy } : {})} {...(auth.account.profile.preferences ? { initialPreferences: auth.account.profile.preferences } : {})} />
       {saveNotice ? (
         <div className="board-save-warning" role={saveNotice.kind === "conflict" ? "alert" : "status"}>
           {saveNotice.kind === "conflict" ? (
@@ -415,6 +474,14 @@ function normalizeBoardState(value: unknown, boardId: string): BoardState {
 
 function sameBoardContent(stored: unknown, local: BoardState): boolean {
   return boardContentKey(normalizeBoardState(stored, local.boardId)) === boardContentKey(local);
+}
+
+function isOneOf(stored: unknown, sent: readonly BoardState[]): boolean {
+  const [any] = sent;
+  if (!any) return false;
+  const key = boardContentKey(normalizeBoardState(stored, any.boardId));
+  // The oldest is the likeliest: later ones were sent into an outage.
+  return sent.some((state) => boardContentKey(state) === key);
 }
 
 /** Postgres jsonb reorders object keys, so compare with sorted keys. */

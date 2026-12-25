@@ -642,33 +642,26 @@ async function safeJson(response: Response): Promise<Record<string, unknown> | n
 function describeSemanticIntentError(code: string, serverMessage?: string): string {
   switch (code) {
     case "SEMANTIC_INTENT_TIMEOUT":
-      return "Airo's semantic command interpretation timed out.";
+      return "Airo took too long to work that out.";
     case "SEMANTIC_INTENT_UNAVAILABLE":
-      return "Airo's semantic command interpretation is not configured.";
+    case "SEMANTIC_INTENT_AUTH_FAILED":
+    case "SEMANTIC_INTENT_PROVIDER_AUTH_FAILED":
+    case "SEMANTIC_INTENT_QUOTA_EXHAUSTED":
+    case "SEMANTIC_INTENT_MODEL_UNAVAILABLE":
+    case "SEMANTIC_INTENT_PROVIDER_UNAVAILABLE":
+      return "Airo can only follow simple commands right now, like “add a user”.";
     case "SEMANTIC_INTENT_COOLING_DOWN":
       return "Airo's planner is pausing for a few seconds after repeated failures. Built-in commands still work.";
     case "SEMANTIC_INTENT_CAPACITY_REACHED":
-      return "Airo's semantic command interpreter is busy.";
-    case "SEMANTIC_INTENT_AUTH_FAILED":
-    case "SEMANTIC_INTENT_PROVIDER_AUTH_FAILED":
-      return "Airo's intent-model API key was rejected. Check the server-side provider key.";
-    case "SEMANTIC_INTENT_QUOTA_EXHAUSTED":
-      return "Airo's intent-model quota is exhausted. Add provider credits or switch models.";
     case "SEMANTIC_INTENT_RATE_LIMITED":
     case "SEMANTIC_INTENT_PROVIDER_RATE_LIMITED":
-      return "Airo's intent model is rate-limited. Wait a moment or switch models.";
-    case "SEMANTIC_INTENT_MODEL_UNAVAILABLE":
-      return "The selected Airo intent model is unavailable. Choose another configured model.";
+      return "Airo is busy right now. Try again in a moment.";
     case "SEMANTIC_INTENT_NETWORK_ERROR":
-      return "Airo could not reach the semantic interpretation API.";
+      return "Airo couldn't be reached. Check your connection and try again.";
     case "SEMANTIC_INTENT_PROVIDER_FAILED":
-      return serverMessage || "Airo's intent provider failed before returning a plan.";
     case "SEMANTIC_INTENT_PROVIDER_REQUEST_REJECTED":
-      return serverMessage || "The intent provider rejected Airo's structured plan request.";
     case "SEMANTIC_INTENT_INVALID_PROVIDER_OUTPUT":
-      return "Airo's intent provider returned an invalid plan. The board was not changed.";
-    case "SEMANTIC_INTENT_PROVIDER_UNAVAILABLE":
-      return "Airo's intent provider is temporarily unavailable.";
+      return "Airo couldn't work that out. The board was not changed.";
     case "ACTIVE_ENTITLEMENT_REQUIRED":
       return "Your pilot access has ended, so Airo can't interpret new requests. Typed commands and pointer edits still work.";
     case "RATE_LIMITED":
@@ -678,7 +671,7 @@ function describeSemanticIntentError(code: string, serverMessage?: string): stri
     case "SERVICE_AIRO_LIMIT":
       return "Airo has reached today's limit for everyone in the pilot. Built-in commands still work, and Airo is back at midnight UTC.";
     default:
-      return serverMessage || "Airo could not semantically interpret that command.";
+      return serverMessage || "Airo couldn't work that out.";
   }
 }
 

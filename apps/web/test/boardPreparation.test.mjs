@@ -41,7 +41,7 @@ test("a saved board loads alongside the account and skips activation once the tr
   assert.deepEqual(calls, ["POST /integrations/preflight", `GET /boards/${BOARD.id}`], "both go out before the account arrives");
 
   account.resolve({ trial: { status: "activated" } });
-  assert.deepEqual(await preparing, { board: BOARD, created: false });
+  assert.equal(await preparing, BOARD);
   assert.equal(calls.includes("POST /trial/activate"), false);
   assert.equal(refreshed, 0, "the account is not fetched a second time");
 });
@@ -55,7 +55,7 @@ test("a failed preflight record does not block a saved board", async () => {
     accountReady: async () => ({ trial: null }),
     refreshAccount: async () => {},
   });
-  assert.equal(prepared.board, BOARD);
+  assert.equal(prepared, BOARD);
 });
 
 test("an eligible trial starts before the board opens, and the account is refreshed after", async () => {
@@ -71,7 +71,7 @@ test("an eligible trial starts before the board opens, and the account is refres
     accountReady: async () => ({ trial: { status: "eligible" } }),
     refreshAccount: async () => { order.push("refresh"); },
   });
-  assert.equal(prepared.board, BOARD);
+  assert.equal(prepared, BOARD);
   assert.deepEqual(order.slice(-2), ["/trial/activate", "refresh"]);
 });
 
@@ -87,13 +87,16 @@ test("a new board is created only after the trial has started", async () => {
     api,
     accountReady: async () => ({ trial: { status: "eligible" } }),
     refreshAccount: async () => { order.push("refresh"); },
+    onCreated: (id) => { order.push(`created ${id}`); },
   });
-  assert.deepEqual(prepared, { board: { id: "new-board" }, created: true });
+  assert.deepEqual(prepared, { id: "new-board" });
   assert.deepEqual(order, [
     "POST /integrations/preflight",
     "POST /trial/activate",
     "refresh",
     "POST /boards",
+    // Known before the load, which can fail.
+    "created new-board",
     "GET /boards/new-board",
   ]);
 });

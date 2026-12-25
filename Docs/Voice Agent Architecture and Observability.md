@@ -2,7 +2,7 @@
 
 ## Runtime flow
 
-1. Deepgram emits interim and finalized speech. Only finalized, wake-routed turns can become commands.
+1. Deepgram emits interim and finalized speech. Only finalized, wake-routed turns can become commands. Interim speech is drawn at most (see Live drawing).
 2. The deterministic parser handles clear single operations locally.
 3. Parse failures and grounding failures call the semantic planner with a generated `voiceTurnId`.
 4. The planner receives a bounded graph snapshot, project glossary, and pending clarification state.
@@ -11,6 +11,31 @@
 7. The plan applies immediately as one atomic change, with no preview or confirmation step; Undo reverts it in one step.
 
 The capability registry in `packages/core/src/semanticCapabilities.ts` is the source for the palette, default labels, speech keyterms, deterministic aliases, and planner vocabulary. The typed contract and validator live in `packages/core/src/semanticPlan.ts`.
+
+## Live drawing
+
+With live drawing on, a command is on the canvas while it is still being said. The code is in `apps/web/src/features/board/liveDraft/`.
+
+- **A draft is only a picture.** `LiveDrawing` lays drafts over the board when the canvas is painted. They are never on the board itself, saved, exported, sent to other people, in the undo history or in the planner's request. The command still runs once, when its sentence is over.
+- **Every word update re-reads the whole sentence** with the same code that will run the command (`readLiveDraft`, `scene/sceneIntentExecutor.ts`), against the board as it is at that moment. The command then reuses the draft's element ids, pointer and view, so it lands exactly where it was drawn.
+- **The gate** (`liveDraftGate.ts`) decides when a reading may be drawn. A complete create is drawn at once. Anything that more words could turn into something else, and anything said without "Airo", waits until the words have stood still for 450 ms or the sentence ends. Undo, redo, view changes, media and answers to a question are never drawn, nor is a change to more than 250 shapes.
+- **Free-form requests** go to the planner once the words have stood still for 650 ms, at most twice per sentence. An answer that only adds and connects shapes is drawn before the command runs.
+- **A command said in pieces** stays one command. `spokenRepairs.ts` mends what speech recognition often gets wrong ("add a service. Call billing"), and only when the rules can't read the words as they were heard. While the rest of a held command is still being said, the command waits up to 12 s for it instead of 4 s.
+- **A follow-up without "Airo"** counts when it began inside the 8 s window, even if it ends after it.
+- **Undo on a draft** takes back the latest drawn command: the rest of its sentence does nothing, up to the next "Airo". Earlier commands, also those in the same sentence, and the last real change stay. **Undo** on a notice takes back the change the notice names.
+- **Pressing a draft** runs its command at once, so the shape can be dragged.
+- **The words Airo heard** are shown over the board, only for speech that is meant for it. If hearing drops, a notice says so until it is back.
+- **People on a live link** see a command when it runs, not while it is spoken. A Meet audience sees the presenter's canvas, drafts included.
+- **"Here"** keeps the hand's position at the end of the sentence, as before. The draft follows the hand until then.
+
+Two switches on the API, both on outside production and off in production until set:
+
+| Setting | Off means |
+| --- | --- |
+| `AIRBOARD_LIVE_DRAWING` | Voice works as it did before: nothing is drawn until the command runs, words are not mended, and the waits above go back |
+| `AIRBOARD_HAND_TRACKING_WORKER` | Hands are tracked on the page's main thread, as before |
+
+Boards read them from `GET /transcription/config` when they open, and again when voice starts and the last reading is over a minute old. In one browser, `localStorage["airboard.live-drawing.v1"]` set to `on` or `off` overrides the first.
 
 ## Typed grounding
 
@@ -34,6 +59,7 @@ One `voiceTurnId` correlates these append-only stages:
 
 - `capture_metadata`
 - `stt_final`
+- `turn_timing`
 - `wake_classification`
 - `parser_outcome`
 - `semantic_request`
@@ -42,6 +68,8 @@ One `voiceTurnId` correlates these append-only stages:
 - `preview`
 - `action_applied`, `action_failed`, or `action_undone`
 - `turn_completed`
+
+`turn_timing` is recorded once per spoken command, and counts milliseconds from the end of the person's last word: `lastWordToFirstDrawMs`, `lastWordToRightMs` (when the final result was first on screen) and `lastWordToClosedMs` (when the command ran). The first two are negative when the drawing came before the person stopped, and empty when the command didn't apply. It holds no words.
 
 The API adds `semantic.server.requested`, `semantic.server.completed`, and `semantic.server.failed`, including provider/model, bounded redacted input, typed output, OpenAI response/request IDs, client request ID, processing time, total latency, and usage.
 

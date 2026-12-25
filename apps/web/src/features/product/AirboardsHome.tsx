@@ -7,6 +7,7 @@ import { canEditBoards, useAirboardAuth } from "../../platform/auth";
 import { useMenuKeyboard } from "../../platform/menuKeyboard";
 import { useModalFocus } from "../../platform/modalFocus";
 import { validateBoardTitle } from "../board/boardLifecycle";
+import { VOICE_DISCLOSURE } from "../board/voiceDisclosure";
 import { BoardThumbnail } from "./BoardThumbnail";
 import { boardCardDetail, boardMatchesQuery, type LibraryBoard } from "./boardLibrary";
 
@@ -157,6 +158,12 @@ export function AirboardsHome() {
               : "Type or say what you want to see, and Airboard draws it."}
           </p>
           {createButton}
+          {readOnly ? null : (
+            <p className="airboards-first-run-listening">
+              A board uses your microphone and camera, so you can talk and point; your browser asks
+              first. {VOICE_DISCLOSURE} You can mute it, or turn both off in Settings.
+            </p>
+          )}
         </section>
       ) : (
         <>

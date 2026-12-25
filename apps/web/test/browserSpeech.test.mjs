@@ -334,3 +334,52 @@ test("command-shape and reference-answer classifiers", () => {
     assert.equal(isReferenceAnswerUtterance(talk), false, talk);
   }
 });
+
+test("verbs misheard after Airo's name are mended only where nothing else can be meant", () => {
+  const commands = (transcript) => extractBrowserWakeCommands(transcript).map(({ command }) => command);
+  // As heard by the speech service in recordings of "add", "make" and "Airo".
+  for (const [heard, command] of [
+    ["Airo had a user.", "add a user."],
+    ["Airo had two boxes", "add two boxes"],
+    ["Airo at a database next to the API", "add a database next to the API"],
+    ["Airo added cash.", "add a cache."],
+    ["Airo made it blue.", "make it blue."],
+    ["Airo made payments blue!", "make payments blue!"],
+    ["Airo at a user and connect it to the API", "add a user and connect it to the API"],
+    ["Eero, add a user.", "add a user."],
+    ["error, add a database called Orders.", "add a database called Orders."],
+  ]) {
+    assert.deepEqual(commands(heard), [command], heard);
+  }
+  for (const talk of [
+    "Airo had a problem.",
+    "Airo had a user who complained.",
+    "Airo had a service outage yesterday.",
+    "Airo made it bigger.",
+    "Airo made a mistake.",
+    "Airo added a queue.",
+    "Error connecting to the database.",
+    "Error, make sure it runs.",
+    "Error undo stack overflow.",
+    // Read out from a log, or saying what to do about it.
+    "Error. Delete the cache.",
+    "Error, remove the user.",
+    "Error. Undo.",
+    "Error. Add a user.",
+    "Error, add a user again and it works.",
+    "Error, create a database and then run the migration.",
+    "Error, add a user there and try again.",
+    "Error, create a client under account settings.",
+    "Error, create a ticket for it.",
+    // Saying what Airo did.
+    "Airo had a queue there.",
+    "Airo had a user and a database there a moment ago.",
+    "Airo made the database red.",
+    "Airo made the whole thing red.",
+    "Airo made everything red.",
+    "Eero is great.",
+    "We had a user called Bob.",
+  ]) {
+    assert.deepEqual(commands(talk), [], talk);
+  }
+});

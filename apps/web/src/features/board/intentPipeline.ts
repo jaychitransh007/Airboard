@@ -83,7 +83,16 @@ export type IntentResolutionContext = {
   selectionIds: string[];
   primarySelectionId: string | null;
   strokeColor: string;
+  /**
+   * Names everything the commands add to the board, so a draft and the change
+   * that replaces it get the same ids. Defaults to random ids.
+   */
+  newId?: () => string;
 };
+
+function newIdFor(context: IntentResolutionContext): string {
+  return context.newId ? context.newId() : crypto.randomUUID();
+}
 
 type IntentResolution =
   | {
@@ -195,7 +204,7 @@ function resolveSemanticPlanActionSteps(
       if ("error" in center) {
         return center;
       }
-      const nodeId = crypto.randomUUID();
+      const nodeId = newIdFor(context);
       return {
         commands: [
           {
@@ -224,7 +233,7 @@ function resolveSemanticPlanActionSteps(
       if (endpoints.created.length > 0) {
         // The new shapes aren't on the board yet, so there is nothing to
         // reuse: create them and draw the arrow in one step.
-        const connect = semanticConnectCommand(endpoints.fromId, endpoints.toId, action.label, context.strokeColor);
+        const connect = semanticConnectCommand(endpoints.fromId, endpoints.toId, action.label, context);
         return {
           commands: [...endpoints.created, connect],
           selectionAfter: [endpoints.fromId, endpoints.toId],
@@ -258,7 +267,7 @@ function resolveSemanticPlanActionSteps(
         commands: [
           relabel
             ? { type: "scene.rename", elementId: relabel.id, label: action.label! }
-            : semanticConnectCommand(from.id, to.id, action.label, context.strokeColor),
+            : semanticConnectCommand(from.id, to.id, action.label, context),
         ],
         selectionAfter: [from.id, to.id],
         ...(repairKinds.length > 0 ? { repairKinds } : {}),
@@ -357,7 +366,7 @@ function resolveSemanticPlanActionSteps(
         if (to.id === from.id) {
           return { error: "A decision branch cannot point back to its source object." };
         }
-        commands.push(semanticConnectCommand(from.id, to.id, branch.label, context.strokeColor));
+        commands.push(semanticConnectCommand(from.id, to.id, branch.label, context));
         targetIds.push(to.id);
       }
       if (new Set(targetIds).size !== targetIds.length) {
@@ -398,7 +407,7 @@ function resolveSemanticPlanActionSteps(
     case "duplicate": {
       const targets = resolveMany(action.targets);
       if ("error" in targets) return targets;
-      const idMap = Object.fromEntries(targets.ids.map((id) => [id, crypto.randomUUID()]));
+      const idMap = Object.fromEntries(targets.ids.map((id) => [id, newIdFor(context)]));
       const duplicatedIds = targets.ids.map((id) => idMap[id]!).filter(Boolean);
       const placement = semanticPlacementCommands(
         action.placement,
@@ -483,7 +492,7 @@ function resolveSemanticPlanActionSteps(
     case "group": {
       const targets = resolveMany(action.targets);
       if ("error" in targets) return targets;
-      const groupId = crypto.randomUUID();
+      const groupId = newIdFor(context);
       // A section, as the toolbar makes. Sections aren't objects Airo names,
       // so the shapes stay selected rather than the section.
       return {
@@ -644,7 +653,7 @@ function createMissingNodeCommand(
   center: AnnotationPoint,
   context: SemanticIntentResolutionContext,
 ): { id: string; command: DiagramCommand } {
-  const id = crypto.randomUUID();
+  const id = newIdFor(context);
   const inferred = inferSemanticNodeForLabel(label);
   return {
     id,
@@ -690,16 +699,16 @@ function semanticConnectCommand(
   fromId: string,
   toId: string,
   label: string | null,
-  strokeColor: string,
+  context: SemanticIntentResolutionContext,
 ): DiagramCommand {
   return {
     type: "nodes.connect",
-    connectorId: crypto.randomUUID(),
+    connectorId: newIdFor(context),
     fromId,
     toId,
     ...(label ? { label } : {}),
     source: "voice",
-    style: { strokeColor },
+    style: { strokeColor: context.strokeColor },
   };
 }
 
@@ -1702,7 +1711,7 @@ export function resolveIntentOperation(
         return { error: "Point to a location or select the object this node should be placed beside." };
       }
 
-      const ids = Array.from({ length: operation.count }, () => crypto.randomUUID());
+      const ids = Array.from({ length: operation.count }, () => newIdFor(context));
       const originX = context.viewOrigin?.x ?? 0;
       const originY = context.viewOrigin?.y ?? 0;
       const maxCenterX = originX + Math.max(90, context.canvasWidth - 90);
@@ -1777,7 +1786,7 @@ export function resolveIntentOperation(
       if (fromId === toId) {
         return { error: "The source and target must be different objects." };
       }
-      const connectorId = crypto.randomUUID();
+      const connectorId = newIdFor(context);
       return {
         commands: [
           {
@@ -2019,7 +2028,7 @@ export function resolveIntentOperation(
       if (selectionIds.length === 0) {
         return { error: "Select one or more objects before duplicating them." };
       }
-      const idMap = Object.fromEntries(selectionIds.map((strokeId) => [strokeId, crypto.randomUUID()]));
+      const idMap = Object.fromEntries(selectionIds.map((strokeId) => [strokeId, newIdFor(context)]));
       const duplicatedIds = selectionIds.map((strokeId) => idMap[strokeId]).filter(Boolean) as string[];
       return {
         commands: [

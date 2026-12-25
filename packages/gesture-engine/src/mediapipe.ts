@@ -23,6 +23,42 @@ export type MediaPipeHandTrackerRuntime = {
   };
 };
 
+/** What a detection can read. A worker gets frames, because it has no page elements. */
+export type HandTrackerImage = HTMLVideoElement | VideoFrame | ImageBitmap;
+
+export type HandTrackerFrame = {
+  /** The timestamp the frame was sent with, in the page's performance.now() clock. */
+  timestampMs: number;
+  hands: DetectedHand[];
+  /** Time spent in the detection itself, without any wait or transfer. */
+  inferenceMs: number;
+};
+
+export type HandDetector = {
+  detect(image: HandTrackerImage, timestampMs: number): HandTrackerFrame;
+  close(): void;
+};
+
+/**
+ * Opens the one hand detector of a tracker. The worker and the main thread
+ * both come through here, so they detect and time frames the same way.
+ */
+export async function createHandDetector(
+  options: MediaPipeHandTrackerOptions = {},
+): Promise<HandDetector> {
+  const tracker = await MediaPipeHandTracker.create(options);
+  return {
+    detect(image, timestampMs) {
+      const startedAt = performance.now();
+      const hands = tracker.detect(image, timestampMs);
+      return { timestampMs, hands, inferenceMs: performance.now() - startedAt };
+    },
+    close() {
+      tracker.close();
+    },
+  };
+}
+
 export class MediaPipeHandTracker {
   private readonly handLandmarker: any;
 
@@ -53,9 +89,9 @@ export class MediaPipeHandTracker {
     return new MediaPipeHandTracker(handLandmarker);
   }
 
-  detect(video: HTMLVideoElement, timestampMs: number): DetectedHand[] {
+  detect(image: HandTrackerImage, timestampMs: number): DetectedHand[] {
     installMediaPipeConsoleFilter();
-    const result = this.handLandmarker.detectForVideo(video, timestampMs);
+    const result = this.handLandmarker.detectForVideo(image, timestampMs);
     const landmarks = (result.landmarks ?? []) as HandLandmark[][];
     const worldLandmarks = (result.worldLandmarks ?? []) as HandLandmark[][];
     const handednesses = (result.handednesses ?? result.handedness ?? []) as any[][];
